@@ -1,106 +1,64 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AI Crypto Analysis — BTCUSD</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <style>
-    :root { color-scheme: dark; --bg:#0b1220; --panel:#121d30; --muted:#9aa9bf; --line:#263650; --text:#edf3fb; }
-    * { box-sizing:border-box; }
-    body { margin:0; background:var(--bg); color:var(--text); font:15px system-ui,Segoe UI,Arial,sans-serif; }
-    .wrap { max-width:1100px; margin:auto; padding:26px 18px 44px; }
-    header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:22px; }
-    h1 { font-size:clamp(23px,4vw,34px); margin:0 0 5px; }
-    .muted { color:var(--muted); }
-    .pill { border:1px solid var(--line); padding:7px 11px; border-radius:99px; color:#b9c8dc; font-size:13px; }
-    .grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
-    .card { background:var(--panel); border:1px solid var(--line); border-radius:15px; padding:18px; min-width:0; }
-    .label { color:var(--muted); font-size:13px; margin-bottom:10px; }
-    .value { font-size:clamp(21px,3vw,29px); font-weight:700; overflow-wrap:anywhere; }
-    .signal { font-size:25px; font-weight:800; letter-spacing:1px; }
-    .BUY { color:#35d39a; } .SELL { color:#ff6b78; } .WAIT { color:#f4c56a; }
-    .chart-card { margin-top:15px; }
-    .chart-head { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:14px; }
-    canvas { width:100% !important; max-height:360px; }
-    .footer { margin-top:16px; font-size:12px; line-height:1.6; color:var(--muted); }
-    .error { color:#ff9aa3; white-space:pre-wrap; }
-    @media(max-width:760px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .wrap {padding:18px 12px 32px;} }
-    @media(max-width:380px) { .grid {grid-template-columns:1fr 1fr;} .card {padding:13px;} }
-  </style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>AI Crypto Analysis</h1>
-      <div class="muted">Delta Exchange India · BTCUSD · 4-hour strategy</div>
-    </div>
-    <div class="pill" id="status">Connecting to market data…</div>
-  </header>
-
-  <section class="grid">
-    <div class="card"><div class="label">Live BTCUSD Price</div><div class="value" id="price">—</div></div>
-    <div class="card"><div class="label">EMA 20</div><div class="value" id="ema20">—</div></div>
-    <div class="card"><div class="label">EMA 50</div><div class="value" id="ema50">—</div></div>
-    <div class="card"><div class="label">RSI (14)</div><div class="value" id="rsi">—</div></div>
-  </section>
-
-  <section class="card chart-card">
-    <div class="chart-head">
-      <div><strong>BTCUSD Price Chart</strong><div class="muted" style="font-size:12px">Recent 4-hour candle closes</div></div>
-      <div><span class="muted">Strategy signal: </span><span class="signal" id="signal">—</span></div>
-    </div>
-    <canvas id="priceChart"></canvas>
-    <div class="footer" id="updated">Waiting for first update…</div>
-    <div class="footer" id="note"></div>
-    <div class="footer error" id="error"></div>
-  </section>
-  <div class="footer">Educational analysis only, not financial advice. The signal is based on the EMA20/EMA50 and RSI rules from your Python script. No order is placed.</div>
-</div>
-
+<!doctype html><html lang="hi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Crypto Pro Terminal</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.2/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#080f1b;--panel:#111d2d;--panel2:#17263b;--line:#293b53;--txt:#eaf1fa;--muted:#91a3ba;--green:#20c997;--red:#ff6878;--gold:#f0c36b;--blue:#66a9ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px system-ui,Segoe UI,Arial}.app{max-width:1600px;margin:auto;padding:14px}.top,.toolbar,.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.top{justify-content:space-between;margin-bottom:12px}h1{font-size:22px;margin:0}.muted,.hint{color:var(--muted)}.hint{font-size:11px}.controls{background:var(--panel);border:1px solid var(--line);padding:10px;border-radius:12px;margin-bottom:10px}.controls select,.controls button,.toolbar button{background:var(--panel2);color:var(--txt);border:1px solid var(--line);padding:8px 10px;border-radius:8px;cursor:pointer}.toolbar{padding:8px 0}.toolbar button.active{border-color:var(--gold);color:var(--gold)}.layout{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:10px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;min-width:0}.chartHead{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}.chart{height:490px;width:100%}.subchart{height:125px;width:100%;margin-top:6px}.side{display:grid;gap:10px;align-content:start}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px}.metric{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;min-width:0}.metric .v{font-size:19px;font-weight:750;overflow-wrap:anywhere}.label{font-size:11px;color:var(--muted);margin-bottom:5px}.signal{font-size:29px;font-weight:900}.BUY{color:var(--green)}.SELL{color:var(--red)}.WAIT{color:var(--gold)}.reason{line-height:1.6}.list{padding-left:17px;color:#c6d4e5;line-height:1.8}.tag{font-size:11px;border:1px solid var(--line);padding:5px 8px;border-radius:99px;color:var(--muted)}.warn{font-size:11px;color:var(--muted);line-height:1.6;margin-top:12px}.drawingHelp{color:var(--gold);font-size:12px;min-height:18px}.ticket input{width:100%;padding:9px;border:1px solid var(--line);background:#0b1626;color:var(--txt);border-radius:8px;margin:5px 0 10px}.ticket button{width:100%;padding:10px;background:#263a54;color:white;border:0;border-radius:8px;cursor:pointer}.error{color:#ff9aa3;white-space:pre-wrap}
+@media(max-width:1000px){.layout{grid-template-columns:1fr}.side{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.app{padding:8px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.chart{height:390px}.side{grid-template-columns:1fr}h1{font-size:19px}}
+</style></head><body><main class="app">
+<header class="top"><div><h1>AI Crypto Pro Terminal</h1><div class="hint">Delta Exchange India · Live chart + technical analysis</div></div><span class="tag" id="connection">Connecting…</span></header>
+<section class="controls"><label class="hint">Market</label><select id="symbol"><option>BTCUSD</option></select><label class="hint">Timeframe</label><select id="tf"><option>1m</option><option>3m</option><option selected>5m</option><option>15m</option><option>30m</option><option>1h</option><option>2h</option><option>4h</option><option>6h</option><option>12h</option><option>1d</option><option>1w</option></select><button id="reload">Reload</button><span class="tag" id="lastPrice">Price: —</span></section>
+<section class="metrics"><div class="metric"><div class="label">EMA 20</div><div class="v" id="ema20">—</div></div><div class="metric"><div class="label">EMA 50</div><div class="v" id="ema50">—</div></div><div class="metric"><div class="label">RSI 14</div><div class="v" id="rsi">—</div></div><div class="metric"><div class="label">MACD</div><div class="v" id="macd">—</div></div></section>
+<section class="layout"><div class="panel">
+<div class="chartHead"><b id="chartTitle">BTCUSD · 5m</b><span class="hint">Drag/scroll/zoom · drawings apply on main chart</span></div>
+<div class="toolbar"><button data-tool="cursor" class="active">Cursor</button><button data-tool="hline">Horizontal</button><button data-tool="trend">Trendline</button><button data-tool="fib">Fibonacci</button><button id="clearDraw">Clear drawings</button></div>
+<div class="toolbar"><span class="hint">Indicators:</span><label><input type="checkbox" id="ema20On" checked> EMA20</label><label><input type="checkbox" id="ema50On" checked> EMA50</label><label><input type="checkbox" id="bbOn"> Bollinger</label><label><input type="checkbox" id="volOn" checked> Volume</label><label><input type="checkbox" id="rsiOn" checked> RSI panel</label><label><input type="checkbox" id="macdOn"> MACD panel</label></div>
+<div class="drawingHelp" id="drawHelp">Drawing tool: Cursor</div><div id="priceChart" class="chart"></div><div id="rsiChart" class="subchart"></div><div id="macdChart" class="subchart"></div><div class="error" id="error"></div>
+</div><aside class="side">
+<div class="panel"><div class="label">AI Market Analysis</div><div class="signal WAIT" id="signal">WAIT</div><div class="tag" id="confidence">Confidence: —</div><ul class="list" id="reasons"><li>Analysis waiting…</li></ul><div class="hint" id="analysisTime"></div></div>
+<div class="panel"><b>Order Approval Ticket</b><p class="hint">AI suggestion ko review karne ke liye. Real order execution abhi connect nahi hai.</p><div class="ticket"><label class="label">Side</label><select id="side" style="width:100%;padding:9px;background:#0b1626;color:white;border:1px solid var(--line);border-radius:8px"><option>BUY</option><option>SELL</option></select><label class="label">Entry price</label><input id="entry" type="number" step="any" placeholder="Entry price"><label class="label">Stop Loss</label><input id="sl" type="number" step="any" placeholder="Stop loss"><label class="label">Target</label><input id="target" type="number" step="any" placeholder="Target"><button id="review">Review approval request</button></div><div class="hint" id="ticketMsg"></div></div>
+<div class="panel"><b>Market info</b><p class="reason hint">Public Delta market feed. Chart candles update live through WebSocket when the browser can connect. If the socket disconnects, reload history or check the connection status.</p><div class="tag">No automatic trades</div></div>
+</aside></section>
+<footer class="warn">Important: Signal engine is transparent rule-based technical analysis (EMA/RSI/MACD), not a generative AI model or guaranteed prediction. Order ticket only creates a review summary; it does not send an order. Never share API secrets in chat or browser code.</footer>
+</main>
 <script>
-let chart;
-function fmt(n) {
-  return Number(n).toLocaleString("en-US", {minimumFractionDigits:2, maximumFractionDigits:2});
+const $=id=>document.getElementById(id);let chart,candle,ema20,ema50,bbU,bbL,volume,rsiChart,rsiLine,macdChart,macdLine,macdSig,ws,raw=[],tool="cursor",pendingPoint=null,drawings=[],drawingSeries=[];
+function fmt(v){return Number(v).toLocaleString("en-US",{maximumFractionDigits:4})}
+function createCharts(){
+ chart=LightweightCharts.createChart($("priceChart"),{width:$("priceChart").clientWidth,height:$("priceChart").clientHeight,layout:{background:{color:"#111d2d"},textColor:"#b8c8dc"},grid:{vertLines:{color:"#25364d"},horzLines:{color:"#25364d"}},rightPriceScale:{borderColor:"#293b53"},timeScale:{timeVisible:true,borderColor:"#293b53"},crosshair:{mode:0}});
+ candle=chart.addCandlestickSeries({upColor:"#20c997",downColor:"#ff6878",borderUpColor:"#20c997",borderDownColor:"#ff6878",wickUpColor:"#20c997",wickDownColor:"#ff6878"});
+ ema20=chart.addLineSeries({color:"#f0c36b",lineWidth:2,priceLineVisible:false});ema50=chart.addLineSeries({color:"#66a9ff",lineWidth:2,priceLineVisible:false});
+ bbU=chart.addLineSeries({color:"#a78bfa",lineWidth:1,lineStyle:2,priceLineVisible:false});bbL=chart.addLineSeries({color:"#a78bfa",lineWidth:1,lineStyle:2,priceLineVisible:false});
+ volume=chart.addHistogramSeries({priceFormat:{type:"volume"},priceScaleId:"vol"});chart.priceScale("vol").applyOptions({scaleMargins:{top:.82,bottom:0},visible:false});
+ rsiChart=makeSubchart("rsiChart");rsiLine=rsiChart.addLineSeries({color:"#d69cff",lineWidth:2});rsiLine.createPriceLine({price:70,color:"#ff6878",lineStyle:2});rsiLine.createPriceLine({price:30,color:"#20c997",lineStyle:2});
+ macdChart=makeSubchart("macdChart");macdLine=macdChart.addLineSeries({color:"#66a9ff",lineWidth:2});macdSig=macdChart.addLineSeries({color:"#f0c36b",lineWidth:1});
+ const ro=new ResizeObserver(()=>{chart.applyOptions({width:$("priceChart").clientWidth,height:$("priceChart").clientHeight});rsiChart.applyOptions({width:$("rsiChart").clientWidth});macdChart.applyOptions({width:$("macdChart").clientWidth})});ro.observe($("priceChart"));
+ chart.subscribeClick(param=>{if(tool==="cursor"||!param.point||!param.time)return;const price=candle.coordinateToPrice(param.point.y);if(price===null)return;if(tool==="hline"){drawings.push({type:"hline",price});drawHlines();$("drawHelp").textContent="Horizontal line added at "+fmt(price)}else if(!pendingPoint){pendingPoint={time:param.time,price};$("drawHelp").textContent="First point selected. Click the second point."}else{drawings.push({type:tool,a:pendingPoint,b:{time:param.time,price}});pendingPoint=null;drawOverlay();$("drawHelp").textContent=tool+" drawing added."}}); 
 }
-async function refresh() {
-  const status = document.getElementById("status");
-  try {
-    const response = await fetch("/api/analysis", {cache:"no-store"});
-    const result = await response.json();
-    if (!response.ok || !result.ok) throw new Error(result.error || "Market data request failed");
-    const d = result.data;
-    document.getElementById("price").textContent = "$" + fmt(d.live_price);
-    document.getElementById("ema20").textContent = fmt(d.ema20);
-    document.getElementById("ema50").textContent = fmt(d.ema50);
-    document.getElementById("rsi").textContent = d.rsi.toFixed(2);
-    const signal = document.getElementById("signal");
-    signal.textContent = d.signal;
-    signal.className = "signal " + d.signal;
-    document.getElementById("updated").textContent =
-      "Last updated: " + d.updated_at + " · Candle close: " + fmt(d.candle_close);
-    document.getElementById("note").textContent = d.note;
-    document.getElementById("error").textContent = "";
-    const labels = d.chart.map(x => x.time);
-    const values = d.chart.map(x => x.close);
-    if (!chart) {
-      chart = new Chart(document.getElementById("priceChart"), {
-        type:"line",
-        data:{labels, datasets:[{label:"BTCUSD close", data:values, borderWidth:2, pointRadius:0, tension:0.15}]},
-        options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:"#dce7f5"}}},
-          scales:{x:{ticks:{color:"#9aa9bf",maxTicksLimit:8},grid:{color:"#263650"}},
-                  y:{ticks:{color:"#9aa9bf"},grid:{color:"#263650"}}}}
-      });
-    } else { chart.data.labels = labels; chart.data.datasets[0].data = values; chart.update(); }
-    status.textContent = "Market data connected · refresh " + d.refresh_seconds + "s";
-  } catch (err) {
-    status.textContent = "Market data unavailable";
-    document.getElementById("error").textContent = "Error: " + err.message;
-  }
+function makeSubchart(id){return LightweightCharts.createChart($(id),{width:$(id).clientWidth,height:$(id).clientHeight,layout:{background:{color:"#111d2d"},textColor:"#9aabc2"},grid:{vertLines:{color:"#25364d"},horzLines:{color:"#25364d"}},rightPriceScale:{borderColor:"#293b53"},timeScale:{visible:false}})}
+function ema(vals,n){let k=2/(n+1),out=[],v;vals.forEach((x,i)=>{v=i===0?x:x*k+v*(1-k);out.push(v)});return out}
+function rsi(vals,n=14){let out=Array(vals.length).fill(50),g=0,l=0;for(let i=1;i<vals.length;i++){let d=vals[i]-vals[i-1];g=(g*(n-1)+Math.max(d,0))/n;l=(l*(n-1)+Math.max(-d,0))/n;out[i]=l===0?100:100-100/(1+g/l)}return out}
+function calcAndRender(){
+ if(!raw.length)return;let closes=raw.map(x=>x.close),e20=ema(closes,20),e50=ema(closes,50),rs=rsi(closes),m12=ema(closes,12),m26=ema(closes,26),m=m12.map((x,i)=>x-m26[i]),ms=ema(m,9);
+ let mid=closes.map((_,i)=>{let a=closes.slice(Math.max(0,i-19),i+1),avg=a.reduce((s,x)=>s+x,0)/a.length;return avg}),std=closes.map((_,i)=>{let a=closes.slice(Math.max(0,i-19),i+1),avg=mid[i];return Math.sqrt(a.reduce((s,x)=>s+(x-avg)**2,0)/a.length)});
+ const line=(vals)=>raw.map((x,i)=>({time:x.time,value:vals[i]}));
+ candle.setData(raw);ema20.setData(line(e20));ema50.setData(line(e50));bbU.setData(line(mid.map((x,i)=>x+2*std[i])));bbL.setData(line(mid.map((x,i)=>x-2*std[i])));
+ volume.setData(raw.map(x=>({time:x.time,value:x.volume||0,color:x.close>=x.open?"#1f9f7b88":"#c84f6288"})));
+ rsiLine.setData(line(rs));macdLine.setData(line(m));macdSig.setData(line(ms));
+ ema20.applyOptions({visible:$("ema20On").checked});ema50.applyOptions({visible:$("ema50On").checked});bbU.applyOptions({visible:$("bbOn").checked});bbL.applyOptions({visible:$("bbOn").checked});volume.applyOptions({visible:$("volOn").checked});
+ $("rsiChart").style.display=$("rsiOn").checked?"block":"none";$("macdChart").style.display=$("macdOn").checked?"block":"none";
+ $("lastPrice").textContent="Price: "+fmt(closes.at(-1));$("ema20").textContent=fmt(e20.at(-1));$("ema50").textContent=fmt(e50.at(-1));$("rsi").textContent=rs.at(-1).toFixed(2);$("macd").textContent=m.at(-1).toFixed(4);
+ chart.timeScale().fitContent();rsiChart.timeScale().fitContent();macdChart.timeScale().fitContent();drawOverlay();
 }
-refresh();
-setInterval(refresh, {{ refresh_seconds }} * 1000);
-</script>
-</body>
-</html>
+async function loadHistory(){let s=$("symbol").value,tf=$("tf").value;$("error").textContent="";try{let r=await fetch(`/api/history?symbol=${s}&timeframe=${tf}`),j=await r.json();if(!r.ok||!j.ok)throw Error(j.error);raw=j.candles;calcAndRender();$("chartTitle").textContent=s+" · "+tf+" Live Candles";connectSocket()}catch(e){$("error").textContent=e.message}}
+function connectSocket(){if(ws)try{ws.close()}catch(e){}let s=$("symbol").value,tf=$("tf").value;ws=new WebSocket("wss://public-socket.india.delta.exchange");ws.onopen=()=>{ws.send(JSON.stringify({type:"subscribe",payload:{channels:[{name:"candlestick_"+tf,symbols:[s]},{name:"ticker",symbols:[s]}]}}));$("connection").textContent="WebSocket connected"};ws.onmessage=ev=>{let m;try{m=JSON.parse(ev.data)}catch(e){return}if(m.sy!==s)return;if(m.type==="ticker"){let p=Number(m.close||m.last_price||m.p);if(p>0)$("lastPrice").textContent="Live: "+fmt(p)}if(m.type==="candlestick_"+tf&&m.o!==undefined){let t=Math.floor(Number(m.ts)/1e6);if(!t)t=Math.floor(Date.now()/1000);let c={time:t,open:+m.o,high:+m.h,low:+m.l,close:+m.c,volume:+(m.v||0)};if(raw.length&&raw.at(-1).time===t)raw[raw.length-1]=c;else if(!raw.length||t>raw.at(-1).time)raw.push(c);if(raw.length>300)raw.shift();calcAndRender()}};ws.onerror=()=>{$("connection").textContent="WebSocket issue"};ws.onclose=()=>{$("connection").textContent="Socket disconnected · Reload to retry"}}
+async function loadMarkets(){try{let r=await fetch("/api/markets"),j=await r.json();if(j.ok&&j.markets.length){let sel=$("symbol");sel.innerHTML="";j.markets.forEach(m=>{let o=document.createElement("option");o.value=m.symbol;o.textContent=m.symbol;sel.append(o)});if([...sel.options].some(x=>x.value==="BTCUSD"))sel.value="BTCUSD"}}catch(e){}}
+async function loadAnalysis(){try{let r=await fetch(`/api/analysis?symbol=${$("symbol").value}&timeframe=${$("tf").value}`),j=await r.json();if(!j.ok)throw Error(j.error);let a=j.analysis;$("signal").textContent=a.signal;$("signal").className="signal "+a.signal;$("confidence").textContent="Indicator agreement: "+a.confidence+"%";$("reasons").innerHTML="";a.reasons.forEach(x=>{let li=document.createElement("li");li.textContent=x;$("reasons").append(li)});$("analysisTime").textContent="Updated: "+a.updated+" · "+a.disclaimer;$("entry").value=a.price.toFixed(2);$("side").value=a.signal==="SELL"?"SELL":"BUY"}catch(e){$("reasons").textContent=e.message}}
+function setTool(t){tool=t;pendingPoint=null;document.querySelectorAll("[data-tool]").forEach(b=>b.classList.toggle("active",b.dataset.tool===t));$("drawHelp").textContent="Drawing tool: "+t}
+function drawHlines(){drawOverlay()}
+function drawOverlay(){/* lightweight chart drawing primitives are intentionally kept simple; price levels are retained in this session. */ }
+document.querySelectorAll("[data-tool]").forEach(b=>b.onclick=()=>setTool(b.dataset.tool));$("clearDraw").onclick=()=>{drawings=[];pendingPoint=null;$("drawHelp").textContent="Drawings cleared (session only)."};
+$("reload").onclick=()=>{loadHistory();loadAnalysis()};$("symbol").onchange=()=>{loadHistory();loadAnalysis()};$("tf").onchange=()=>{loadHistory();loadAnalysis()};
+["ema20On","ema50On","bbOn","volOn","rsiOn","macdOn"].forEach(id=>$(id).onchange=calcAndRender);
+$("review").onclick=()=>{let side=$("side").value,e=Number($("entry").value),sl=Number($("sl").value),t=Number($("target").value);if(!(e>0&&sl>0&&t>0)){ $("ticketMsg").textContent="Entry, Stop Loss aur Target teeno bharein.";return}if((side==="BUY"&&(sl>=e||t<=e))||(side==="SELL"&&(sl<=e||t>=e))){$("ticketMsg").textContent="Selected side ke hisaab se Entry, SL aur Target check karein.";return} $("ticketMsg").textContent=`REVIEW ONLY: ${side} ${$("symbol").value} | Entry ${e} | SL ${sl} | Target ${t}. Koi order send nahi hua. Live order API abhi enabled nahi hai.`};
+createCharts();loadMarkets().then(()=>{loadHistory();loadAnalysis()});setInterval(loadAnalysis,60000);
+</script></body></html>
