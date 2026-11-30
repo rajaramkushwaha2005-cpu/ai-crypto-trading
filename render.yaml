@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: ai-crypto-analysis
+    name: ai-crypto-professional
     runtime: python
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app

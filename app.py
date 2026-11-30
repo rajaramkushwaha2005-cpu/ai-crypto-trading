@@ -1,128 +1,108 @@
-import time
-from datetime import datetime, timezone
-import os
+import os, time
+from datetime import datetime
 import pandas as pd
 import requests
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
 
 app = Flask(__name__)
+BASE = "https://api.india.delta.exchange"
+CACHE = {}
 
-BASE_URL = "https://api.india.delta.exchange"
-SYMBOL = "BTCUSD"
-TIMEFRAME = "4h"
-REFRESH_SECONDS = 30
+def api(path, params=None):
+    r = requests.get(BASE + path, params=params, headers={"Accept":"application/json"}, timeout=20)
+    r.raise_for_status()
+    j = r.json()
+    if not j.get("success"):
+        raise RuntimeError(j.get("error", "Delta API error"))
+    return j.get("result")
 
+def cached(key, fn, ttl=120):
+    now=time.time()
+    if key in CACHE and now-CACHE[key][0] < ttl:
+        return CACHE[key][1]
+    val=fn(); CACHE[key]=(now,val); return val
 
-def get_json(url, params=None):
-    response = requests.get(
-        url,
-        params=params,
-        headers={"Accept": "application/json"},
-        timeout=20,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if not payload.get("success", False):
-        raise RuntimeError(f"Delta API returned an unsuccessful response: {payload}")
-    return payload.get("result")
-
-
-def get_ticker_price():
-    result = get_json(f"{BASE_URL}/v2/tickers/{SYMBOL}")
-    # Delta's ticker response is normally an object; handle list responses too.
-    if isinstance(result, list):
-        result = next((item for item in result if item.get("symbol") == SYMBOL), result[0] if result else {})
-    if not isinstance(result, dict):
-        raise RuntimeError("Unexpected ticker response from Delta Exchange.")
-
-    for key in ("close", "last_price", "last", "price", "mark_price"):
-        value = result.get(key)
-        if value not in (None, ""):
-            return float(value), result
-    raise RuntimeError(f"Could not find a live price in ticker response. Fields: {list(result.keys())}")
-
-
-def build_analysis():
-    now = int(time.time())
-    # Keep the original strategy's 200 four-hour candles.
-    start = now - (200 * 4 * 60 * 60)
-    params = {
-        "resolution": TIMEFRAME,
-        "symbol": SYMBOL,
-        "start": start,
-        "end": now,
-    }
-
-    candles = get_json(f"{BASE_URL}/v2/history/candles", params=params)
-    df = pd.DataFrame(candles or [])
-    if df.empty or "close" not in df.columns:
-        raise RuntimeError("No candle data received from Delta Exchange.")
-
-    df = df.sort_values("time").reset_index(drop=True)
-    df["close"] = pd.to_numeric(df["close"], errors="coerce")
-    df = df.dropna(subset=["close"])
-    if len(df) < 50:
-        raise RuntimeError("Not enough candle data to calculate EMA50.")
-
-    df["EMA20"] = df["close"].ewm(span=20, adjust=False).mean()
-    df["EMA50"] = df["close"].ewm(span=50, adjust=False).mean()
-
-    delta = df["close"].diff()
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-    avg_gain = gain.ewm(alpha=1 / 14, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1 / 14, adjust=False).mean()
-    rs = avg_gain / avg_loss.replace(0, float("nan"))
-    df["RSI"] = 100 - (100 / (1 + rs))
-    df["RSI"] = df["RSI"].fillna(100)
-
-    last = df.iloc[-1]
-    if last["EMA20"] > last["EMA50"] and 50 < last["RSI"] < 70:
-        signal = "BUY"
-    elif last["EMA20"] < last["EMA50"] and 30 < last["RSI"] < 50:
-        signal = "SELL"
-    else:
-        signal = "WAIT"
-
-    live_price, ticker = get_ticker_price()
-    chart_rows = df.tail(80)
-    chart = [
-        {
-            "time": datetime.fromtimestamp(int(row["time"]), tz=timezone.utc).strftime("%d %b %H:%M"),
-            "close": round(float(row["close"]), 2),
-        }
-        for _, row in chart_rows.iterrows()
-    ]
-
-    return {
-        "symbol": SYMBOL,
-        "timeframe": "4 Hours",
-        "live_price": live_price,
-        "candle_close": round(float(last["close"]), 2),
-        "ema20": round(float(last["EMA20"]), 2),
-        "ema50": round(float(last["EMA50"]), 2),
-        "rsi": round(float(last["RSI"]), 2),
-        "signal": signal,
-        "updated_at": datetime.now().strftime("%d-%m-%Y %I:%M:%S %p"),
-        "chart": chart,
-        "refresh_seconds": REFRESH_SECONDS,
-        "note": "Signal is calculated from 4-hour candles; live price is from the ticker. No real order is placed.",
-    }
-
-
-@app.route("/")
+@app.get("/")
 def home():
-    return render_template("index.html", refresh_seconds=REFRESH_SECONDS)
+    return render_template("index.html")
 
-
-@app.route("/api/analysis")
-def analysis_api():
+@app.get("/api/markets")
+def markets():
     try:
-        return jsonify({"ok": True, "data": build_analysis()})
-    except Exception as exc:
-        app.logger.exception("Analysis request failed")
-        return jsonify({"ok": False, "error": str(exc)}), 502
+        rows=cached("products", lambda: api("/v2/products"), 300)
+        out=[]
+        for p in rows or []:
+            if not isinstance(p,dict) or not p.get("symbol"): continue
+            if p.get("trading_status") not in (None,"operational","trading") and p.get("state") not in (None,"live","active"): continue
+            out.append({"symbol":p["symbol"],"name":p.get("description") or p["symbol"]})
+        return jsonify(ok=True, markets=sorted(out,key=lambda x:x["symbol"]))
+    except Exception as e:
+        app.logger.exception("market list")
+        return jsonify(ok=False,error=str(e)),502
 
+@app.get("/api/history")
+def history():
+    symbol=request.args.get("symbol","BTCUSD").upper()
+    tf=request.args.get("timeframe","5m")
+    allowed={"1m":60,"3m":180,"5m":300,"15m":900,"30m":1800,"1h":3600,"2h":7200,"4h":14400,"6h":21600,"12h":43200,"1d":86400,"1w":604800}
+    if tf not in allowed: return jsonify(ok=False,error="Invalid timeframe"),400
+    try:
+        end=int(time.time()); start=end-allowed[tf]*300
+        rows=api("/v2/history/candles",{"resolution":tf,"symbol":symbol,"start":start,"end":end})
+        df=pd.DataFrame(rows or [])
+        required={"time","open","high","low","close"}
+        if df.empty or not required.issubset(df.columns): raise RuntimeError("Candles unavailable for this market/timeframe")
+        df=df.sort_values("time").drop_duplicates("time")
+        for c in ("open","high","low","close"): df[c]=pd.to_numeric(df[c],errors="coerce")
+        df=df.dropna(subset=["open","high","low","close"])
+        candles=[]
+        for _,x in df.iterrows():
+            candles.append({"time":int(x.time),"open":float(x.open),"high":float(x.high),"low":float(x.low),"close":float(x.close),"volume":float(x.get("volume",x.get("v",0)) or 0)})
+        return jsonify(ok=True,symbol=symbol,timeframe=tf,candles=candles)
+    except Exception as e:
+        app.logger.exception("history")
+        return jsonify(ok=False,error=str(e)),502
 
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
+@app.get("/api/analysis")
+def analysis():
+    symbol=request.args.get("symbol","BTCUSD").upper()
+    tf=request.args.get("timeframe","5m")
+    try:
+        # Use same public candle endpoint; indicator calculations are transparent rules, not a generative AI claim.
+        h=history_data(symbol,tf)
+        df=pd.DataFrame(h)
+        c=df.close
+        df["ema20"]=c.ewm(span=20,adjust=False).mean()
+        df["ema50"]=c.ewm(span=50,adjust=False).mean()
+        d=c.diff(); gain=d.clip(lower=0).ewm(alpha=1/14,adjust=False).mean(); loss=(-d.clip(upper=0)).ewm(alpha=1/14,adjust=False).mean()
+        rs=gain/loss.replace(0,float("nan")); df["rsi"]=(100-100/(1+rs)).fillna(50)
+        macd=c.ewm(span=12,adjust=False).mean()-c.ewm(span=26,adjust=False).mean()
+        sig=macd.ewm(span=9,adjust=False).mean()
+        last=df.iloc[-1]
+        bullish=last.ema20>last.ema50 and last.rsi>50 and macd.iloc[-1]>sig.iloc[-1]
+        bearish=last.ema20<last.ema50 and last.rsi<50 and macd.iloc[-1]<sig.iloc[-1]
+        signal="BUY" if bullish else "SELL" if bearish else "WAIT"
+        votes=sum([last.ema20>last.ema50,last.rsi>50,macd.iloc[-1]>sig.iloc[-1]])
+        confidence=round(max(votes,3-votes)/3*100)
+        reasons=[]
+        reasons.append("EMA trend bullish" if last.ema20>last.ema50 else "EMA trend bearish" if last.ema20<last.ema50 else "EMA neutral")
+        reasons.append(f"RSI {last.rsi:.1f} ("+("above 50" if last.rsi>50 else "below 50")+")")
+        reasons.append("MACD bullish" if macd.iloc[-1]>sig.iloc[-1] else "MACD bearish")
+        return jsonify(ok=True,analysis={"symbol":symbol,"timeframe":tf,"signal":signal,"confidence":confidence,"price":float(c.iloc[-1]),"ema20":float(last.ema20),"ema50":float(last.ema50),"rsi":float(last.rsi),"macd":float(macd.iloc[-1]),"reasons":reasons,"updated":datetime.now().strftime("%d-%m-%Y %H:%M:%S"),"disclaimer":"Rule-based technical analysis, not a guaranteed AI prediction. Confirm independently; no order is placed."})
+    except Exception as e:
+        app.logger.exception("analysis")
+        return jsonify(ok=False,error=str(e)),502
+
+def history_data(symbol,tf):
+    allowed={"1m":60,"3m":180,"5m":300,"15m":900,"30m":1800,"1h":3600,"2h":7200,"4h":14400,"6h":21600,"12h":43200,"1d":86400,"1w":604800}
+    if tf not in allowed: raise ValueError("Invalid timeframe")
+    end=int(time.time()); start=end-allowed[tf]*300
+    rows=api("/v2/history/candles",{"resolution":tf,"symbol":symbol,"start":start,"end":end})
+    df=pd.DataFrame(rows or [])
+    if df.empty: raise RuntimeError("No candle data")
+    df=df.sort_values("time")
+    for col in ("open","high","low","close"): df[col]=pd.to_numeric(df[col],errors="coerce")
+    return df.dropna(subset=["close"]).to_dict("records")
+
+if __name__=="__main__":
+    app.run(host="0.0.0.0",port=int(os.environ.get("PORT",5000)),debug=False)
