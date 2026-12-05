@@ -191,7 +191,7 @@ def universal_search(query, asset):
     found = []
     if asset in ("all", "crypto"):
         try:
-            products = delta_get("/v2/products", {"contract_types": "perpetual_futures,spot", "states": "live", "page_size": 500}, ttl=180)
+            products = delta_get("/v2/products", {"contract_types": "perpetual_futures", "states": "live", "page_size": 500}, ttl=180)
             for p in products or []:
                 symbol = str(p.get("symbol") or "")
                 name = str(p.get("description") or symbol)
