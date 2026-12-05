@@ -23,7 +23,7 @@ def sample_candles(count=80):
 def test_home_serves_dashboard():
     response = terminal.app.test_client().get("/")
     assert response.status_code == 200
-    assert b"AI CRYPTO PRO TERMINAL" in response.data
+    assert b"AI MULTI-MARKET PRO TERMINAL" in response.data
 
 
 def test_history_accepts_timeframe_alias(monkeypatch):
