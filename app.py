@@ -1,76 +1,285 @@
-import os, time, requests
-from flask import Flask, jsonify, request, Response
+import math
+import os
+import time
 
-app=Flask(__name__)
-BASE='https://api.india.delta.exchange'
-TF={'1m':60,'3m':180,'5m':300,'15m':900,'30m':1800,'1h':3600,'2h':7200,'4h':14400,'6h':21600,'12h':43200,'1d':86400,'1w':604800}
-CACHE={}
-def get_api(path,params=None):
- r=requests.get(BASE+path,params=params,headers={'Accept':'application/json'},timeout=12); r.raise_for_status(); j=r.json()
- if not j.get('success'): raise RuntimeError(j.get('error','Exchange API error'))
- return j.get('result') or []
-def fetch_candles(symbol,tf,limit=300):
- if tf not in TF: raise ValueError('Unsupported timeframe')
- limit=max(50,min(int(limit),1000)); end=int(time.time()); start=end-TF[tf]*limit
- rows=get_api('/v2/history/candles',{'resolution':tf,'symbol':symbol.upper(),'start':start,'end':end})
- out=[]
- for x in sorted(rows or [],key=lambda z:z.get('time',0)):
-  try: out.append({'time':int(x['time']),'open':float(x['open']),'high':float(x['high']),'low':float(x['low']),'close':float(x['close']),'volume':float(x.get('volume',0) or 0)})
-  except (KeyError,ValueError,TypeError): pass
- return out
-@app.get('/api/markets')
+import requests
+from flask import Flask, jsonify, render_template, request
+
+app = Flask(__name__)
+app.config["JSON_SORT_KEYS"] = False
+
+BASE_URL = os.getenv("DELTA_BASE_URL", "https://api.india.delta.exchange").rstrip("/")
+TIMEFRAMES = {
+    "1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
+    "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600,
+    "12h": 43200, "1d": 86400, "1w": 604800
+}
+CACHE = {}
+SESSION = requests.Session()
+SESSION.headers.update({"Accept": "application/json", "User-Agent": "AI-Crypto-Pro-Terminal/2.1"})
+
+
+class DeltaAPIError(RuntimeError):
+    pass
+
+
+def delta_get(path, params=None, ttl=0):
+    key = (path, tuple(sorted((params or {}).items())))
+    now = time.time()
+    if ttl and key in CACHE and now - CACHE[key]["time"] < ttl:
+        return CACHE[key]["value"]
+    response = SESSION.get(BASE_URL + path, params=params or {}, timeout=(4, 15))
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, dict) and payload.get("success") is False:
+        raise DeltaAPIError(str(payload.get("error", "Delta Exchange API error")))
+    value = payload.get("result", payload) if isinstance(payload, dict) else payload
+    if ttl:
+        if len(CACHE) > 500:
+            expired = [item for item, entry in CACHE.items() if now - entry["time"] > 300]
+            for item in expired:
+                CACHE.pop(item, None)
+            if len(CACHE) > 500:
+                CACHE.pop(next(iter(CACHE)))
+        CACHE[key] = {"time": now, "value": value}
+    return value
+
+
+def safe_symbol(value):
+    symbol = (value or "BTCUSD").strip().upper()
+    if not symbol or len(symbol) > 40 or not all(c.isalnum() or c in "-_" for c in symbol):
+        raise ValueError("Invalid market symbol")
+    return symbol
+
+
+def get_candles(symbol, timeframe, limit=350):
+    if timeframe not in TIMEFRAMES:
+        raise ValueError("Unsupported timeframe")
+    try:
+        limit = max(55, min(int(limit), 1000))
+    except (TypeError, ValueError):
+        raise ValueError("Limit must be a whole number")
+    end = int(time.time())
+    start = end - TIMEFRAMES[timeframe] * limit
+    rows = delta_get("/v2/history/candles", {
+        "resolution": timeframe, "symbol": symbol, "start": start, "end": end
+    }, ttl=2)
+    by_time = {}
+    for row in rows or []:
+        try:
+            candle = {
+                "time": int(row["time"]),
+                "open": float(row["open"]),
+                "high": float(row["high"]),
+                "low": float(row["low"]),
+                "close": float(row["close"]),
+                "volume": float(row.get("volume") or 0)
+            }
+            values = [candle[k] for k in ("open", "high", "low", "close", "volume")]
+            if not all(math.isfinite(v) for v in values):
+                continue
+            if candle["low"] > min(candle["open"], candle["close"]) or candle["high"] < max(candle["open"], candle["close"]):
+                continue
+            if candle["low"] > candle["high"] or candle["volume"] < 0:
+                continue
+            by_time[candle["time"]] = candle
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return [by_time[t] for t in sorted(by_time)][-limit:]
+
+
+def ema(values, period):
+    if not values:
+        return []
+    alpha = 2.0 / (period + 1.0)
+    result = [float(values[0])]
+    for value in values[1:]:
+        result.append(float(value) * alpha + result[-1] * (1.0 - alpha))
+    return result
+
+
+def rsi(values, period=14):
+    if len(values) <= period:
+        return [50.0] * len(values)
+    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
+    gains = sum(max(change, 0.0) for change in changes[:period]) / period
+    losses = sum(max(-change, 0.0) for change in changes[:period]) / period
+    result = [50.0] * period
+
+    def current_rsi(avg_gain, avg_loss):
+        if avg_loss == 0:
+            return 100.0 if avg_gain > 0 else 50.0
+        return 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
+
+    result.append(current_rsi(gains, losses))
+    for change in changes[period:]:
+        gains = (gains * (period - 1) + max(change, 0.0)) / period
+        losses = (losses * (period - 1) + max(-change, 0.0)) / period
+        result.append(current_rsi(gains, losses))
+    return result
+
+
+def analyze(candles):
+    if len(candles) < 55:
+        raise ValueError("At least 55 candles are needed for indicator calculation")
+    closes = [item["close"] for item in candles]
+    e20, e50 = ema(closes, 20), ema(closes, 50)
+    rsi_values = rsi(closes, 14)
+    macd_line = [a - b for a, b in zip(ema(closes, 12), ema(closes, 26))]
+    macd_signal = ema(macd_line, 9)
+    checks = [
+        e20[-1] > e50[-1],
+        rsi_values[-1] > 50,
+        macd_line[-1] > macd_signal[-1]
+    ]
+    bullish_votes = sum(checks)
+    bearish_votes = len(checks) - bullish_votes
+    signal = "BUY" if bullish_votes == 3 else "SELL" if bearish_votes == 3 else "WAIT"
+    agreement = round(max(bullish_votes, bearish_votes) / len(checks) * 100)
+    reasons = [
+        "EMA 20 above EMA 50" if checks[0] else "EMA 20 below EMA 50",
+        "RSI 14: {:.1f}".format(rsi_values[-1]),
+        "MACD bullish momentum" if checks[2] else "MACD bearish momentum"
+    ]
+    if 45 <= rsi_values[-1] <= 55:
+        reasons.append("RSI is near its neutral zone; momentum is not decisive")
+    if signal == "WAIT":
+        reasons.append("Indicators are mixed; wait for confirmation")
+    return {
+        "signal": signal, "confidence": agreement, "agreement": agreement,
+        "bullish_votes": bullish_votes, "bearish_votes": bearish_votes,
+        "price": closes[-1], "ema20": e20[-1], "ema50": e50[-1],
+        "rsi": rsi_values[-1], "macd": macd_line[-1],
+        "macd_signal": macd_signal[-1], "reasons": reasons,
+        "updated": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
+        "disclaimer": "Rule-based technical analysis, not a prediction or guarantee."
+    }
+
+
+@app.get("/")
+def home():
+    return render_template("index.html")
+
+
+@app.get("/api/health")
+def health():
+    return jsonify(ok=True, service="AI Crypto Pro Terminal", version="2.1")
+
+
+@app.get("/api/markets")
 def markets():
- try:
-  if time.time()-CACHE.get('markets_t',0)>180:
-   CACHE['markets']=get_api('/v2/products'); CACHE['markets_t']=time.time()
-  p=CACHE.get('markets',[]); return jsonify(ok=True,markets=[{'symbol':x.get('symbol'),'name':x.get('description') or x.get('symbol')} for x in p if x.get('symbol') and x.get('trading_status') in (None,'operational','trading')])
- except Exception as e:return jsonify(ok=False,error=str(e)),502
-@app.get('/api/history')
+    try:
+        products = delta_get("/v2/products", {"page_size": 200}, ttl=180)
+        output = []
+        for product in products or []:
+            symbol = product.get("symbol")
+            status = str(product.get("trading_status", "")).lower()
+            if symbol and status not in ("suspended", "delisted", "expired"):
+                output.append({
+                    "symbol": symbol, "name": product.get("description") or symbol,
+                    "product_id": product.get("id"), "contract_type": product.get("contract_type")
+                })
+        output.sort(key=lambda item: (item["symbol"] != "BTCUSD", item["symbol"]))
+        return jsonify(ok=True, markets=output)
+    except (requests.RequestException, ValueError, DeltaAPIError) as exc:
+        app.logger.warning("Market list request failed: %s", exc)
+        return jsonify(ok=False, error="Market list is temporarily unavailable"), 502
+
+
+@app.get("/api/history")
 def history():
- try:return jsonify(ok=True,candles=fetch_candles(request.args.get('symbol','BTCUSD'),request.args.get('tf','5m'),request.args.get('limit',350)))
- except Exception as e:return jsonify(ok=False,error=str(e)),502
-@app.get('/api/ticker')
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        timeframe = request.args.get("tf") or request.args.get("timeframe") or "5m"
+        candles = get_candles(symbol, timeframe, request.args.get("limit", 350))
+        return jsonify(ok=True, candles=candles, symbol=symbol, timeframe=timeframe)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError, KeyError, TypeError, ValueError) as exc:
+        app.logger.warning("Candle request failed: %s", exc)
+        return jsonify(ok=False, error="Market candle data is temporarily unavailable"), 502
+
+
+@app.get("/api/ticker")
 def ticker():
- try:
-  s=request.args.get('symbol','BTCUSD').upper(); rows=get_api('/v2/tickers',{'symbol':s}); return jsonify(ok=True,ticker=rows[0] if rows else {})
- except Exception as e:return jsonify(ok=False,error=str(e)),502
-@app.get('/')
-def home():return Response(HTML,mimetype='text/html')
-HTML=r'''<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Futures Pro Terminal</title>
-<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-<style>
-:root{--bg:#0b111b;--panel:#121d2b;--panel2:#0f1825;--line:#27394d;--txt:#dce7f5;--muted:#8295aa;--green:#20bf86;--red:#f05c6c;--blue:#3285db;--yellow:#e6b65c}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:13px Inter,Arial,sans-serif}button,select,input{font:inherit;color:inherit;background:#172638;border:1px solid #34485e;border-radius:5px;padding:7px}button{cursor:pointer}button:hover{background:#22405e}.top{height:auto;min-height:50px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#0c1623;border-bottom:1px solid var(--line)}.logo{font-size:16px;font-weight:800;margin-right:auto}.layout{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:8px;padding:8px}.main{min-width:0}.ticket{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;position:sticky;top:8px;height:max-content}.toolbar{display:flex;flex-direction:column;gap:3px;background:var(--panel2);border:1px solid var(--line);padding:5px;border-radius:7px}.toolbar button{width:37px;height:35px;padding:0;font-size:17px}.chart-layout{display:grid;grid-template-columns:46px minmax(0,1fr)}.chart-wrap{background:#0c1725;border:1px solid var(--line);border-radius:7px;overflow:hidden}.pricechart{height:470px}.subchart{height:120px;border-top:1px solid var(--line)}.toolshead{padding:7px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;border-bottom:1px solid var(--line)}.metricbar{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:7px}.metric{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:9px}.metric small{color:var(--muted)}.metric b{display:block;font-size:16px;margin-top:4px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:8px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}.field{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:11px}.field input,.field select{width:100%}.switch{display:flex;gap:8px}.buy{background:#164b3a;border-color:#247658}.sell{background:#572b36;border-color:#8c4654}.buy,.sell{font-weight:bold;padding:11px}.buy.active{background:#16885c}.sell.active{background:#b33950}.sidebtn{display:flex;gap:5px}.sidebtn button{flex:1}.tabs{display:flex;gap:4px;flex-wrap:wrap}.tabs button{font-size:11px}.result{background:var(--panel2);padding:9px;border:1px solid var(--line);border-radius:6px;margin-top:8px;line-height:1.7}.muted{color:var(--muted);font-size:11px;line-height:1.45}.green{color:var(--green)}.red{color:var(--red)}.scroll{max-height:180px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:11px}td,th{text-align:left;padding:6px;border-bottom:1px solid var(--line)}th{color:var(--muted)}.activeTool{background:#1e65a2!important;border-color:#4099dc}.top select{min-width:75px}.drawing-canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.price-holder{position:relative}.chart-wrap .chart-holder{position:relative}.price-holder canvas{z-index:4}.small{font-size:11px}.chart-title{padding:8px;font-weight:700}.hide{display:none!important}@media(max-width:1100px){.layout{grid-template-columns:1fr}.ticket{position:static}.ticket-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}}@media(max-width:650px){.chart-layout{grid-template-columns:40px 1fr}.pricechart{height:360px}.subchart{height:90px}.metricbar{grid-template-columns:1fr 1fr}.ticket-grid{display:block}}
-</style></head><body>
-<header class="top"><div class="logo">⚡ FUTURES PRO TERMINAL</div><span class="muted" id="connection">Connecting</span><select id="market"><option>BTCUSD</option></select><select id="timeframe"><option>1m</option><option>3m</option><option selected>5m</option><option>15m</option><option>30m</option><option>1h</option><option>2h</option><option>4h</option><option>6h</option><option>12h</option><option>1d</option><option>1w</option></select><button id="reload">↻</button></header>
-<div class="layout"><main class="main"><div class="metricbar"><div class="metric"><small>Last Price</small><b id="last">—</b></div><div class="metric"><small>24h Change</small><b id="change">—</b></div><div class="metric"><small>EMA 20 / 50</small><b id="emas">—</b></div><div class="metric"><small>RSI 14</small><b id="rsi">—</b></div></div>
-<section class="panel" style="padding:0"><div class="toolshead"><strong>Chart & Drawing Tools</strong><span class="muted">Use tool then click/drag on chart</span><div class="tabs" style="margin-left:auto"><button id="indtoggle">Indicators: ON</button><button id="fit">Fit</button></div></div><div class="chart-layout"><div class="toolbar" id="toolbar" title="Chart tools"><button data-tool="cursor" title="Cursor">↖</button><button data-tool="trend" title="Trendline">╱</button><button data-tool="ray" title="Ray">➤</button><button data-tool="horizontal" title="Horizontal line">━</button><button data-tool="vertical" title="Vertical line">┃</button><button data-tool="rectangle" title="Rectangle">▭</button><button data-tool="fib" title="Fibonacci">F</button><button data-tool="long" title="Long position">🟢</button><button data-tool="short" title="Short position">🔴</button><button data-tool="text" title="Text note">T</button><button data-tool="measure" title="Measure">↔</button><button data-tool="erase" title="Delete drawing">⌫</button><button id="undo" title="Undo">↶</button><button id="clear" title="Clear drawings">×</button></div><div class="chart-wrap"><div class="price-holder"><div id="pricechart" class="pricechart"></div><canvas id="draw" class="drawing-canvas"></canvas></div><div class="chart-title">RSI 14</div><div id="rsichart" class="subchart"></div><div class="chart-title">MACD 12 / 26 / 9</div><div id="macdchart" class="subchart"></div></div></div><div class="toolshead"><label><input type="checkbox" id="ema20" checked> EMA20</label><label><input type="checkbox" id="ema50" checked> EMA50</label><label><input type="checkbox" id="bb" checked> Bollinger</label><label><input type="checkbox" id="volume" checked> Volume</label></div></section>
-<div class="grid2"><section class="panel"><b>Signal analysis (rule-based)</b><div id="signal" class="result">Loading analysis</div></section><section class="panel"><b>Multi timeframe</b><button id="mtf">Analyze 5m/15m/1h/4h</button><div id="mtfout" class="result">—</div></section></div>
-<section class="panel"><b>Paper Positions / Orders / Journal</b><div class="tabs"><button data-tab="positions">Positions</button><button data-tab="orders">Orders</button><button data-tab="history">History</button><button data-tab="watch">Watchlist</button></div><div id="tabcontent" class="scroll"></div><div class="muted">Simulation only. This dashboard does not place real exchange orders.</div></section></main>
-<aside class="ticket"><h3 style="margin:0 0 9px">Order Ticket</h3><div class="sidebtn"><button id="longside" class="buy active">BUY / LONG</button><button id="shortside" class="sell">SELL / SHORT</button></div><div class="grid2" style="margin-top:9px"><label class="field">Order type<select id="otype"><option>Market</option><option>Limit</option><option>Stop Market</option></select></label><label class="field">Margin mode<select id="margin"><option>Isolated</option><option>Cross</option></select></label></div><label class="field" style="margin-top:8px">Leverage <span id="levlabel">5×</span><input id="leverage" type="range" min="1" max="100" value="5"></label><div class="grid2" style="margin-top:8px"><label class="field">Quantity<input id="qty" type="number" value="0.001" step="0.001"></label><label class="field">Limit / trigger price<input id="limitprice" type="number" placeholder="Price (optional)"></label><label class="field">Entry<input id="entry" type="number"></label><label class="field">Stop loss<input id="stop" type="number"></label><label class="field">Take profit<input id="target" type="number"></label><label class="field">Wallet (demo)<input id="wallet" type="number" value="100000"></label></div><div id="ticketcalc" class="result">Calculating</div><button id="paperorder" class="buy" style="width:100%;margin-top:8px">Submit Paper Order</button><div class="muted" style="margin-top:8px">Only simulated trades. Real execution is intentionally not connected.</div>
-<section class="panel" style="margin-top:10px"><b>Order Book (public feed)</b><div id="orderbook" class="scroll result">Public order book endpoint not connected</div></section><section class="panel"><b>Price Alert</b><div class="grid2"><label class="field">Condition<select id="alertdir"><option>Above</option><option>Below</option></select></label><label class="field">Price<input id="alertprice" type="number"></label></div><button id="addalert">Add Alert</button><div id="alertlist"></div></section><section class="panel"><b>Assistant</b><div id="assistant" class="result">Loading…</div><div class="tabs"><button class="ask" data-q="Explain current signal">Signal</button><button class="ask" data-q="Review my risk">Risk review</button><button class="ask" data-q="Explain indicators">Indicators</button></div></section></aside></div>
-<script>
-const $=id=>document.getElementById(id),nfmt=x=>Number(x).toLocaleString(undefined,{maximumFractionDigits:2});let symbol='BTCUSD',tf='5m',bars=[],signalData=null,side='LONG',indOn=true,tool='cursor',pending=null,draws=JSON.parse(localStorage.getItem('prodraws')||'[]'),paper=JSON.parse(localStorage.getItem('propaper')||'{"wallet":100000,"positions":[],"orders":[],"history":[]}'),alerts=JSON.parse(localStorage.getItem('proalerts')||'[]'),activeTab='positions';
-let priceChart,rsiChart,macdChart,candle,ema20s,ema50s,bbu,bbl,vols,rsiLine,macdLine,macdSig,hist;
-function mkChart(id,height){let el=$(id);return LightweightCharts.createChart(el,{width:el.clientWidth,height,layout:{background:{color:'#0c1725'},textColor:'#9aacc2'},grid:{vertLines:{color:'#1d2d41'},horzLines:{color:'#1d2d41'}},timeScale:{timeVisible:true,secondsVisible:false},rightPriceScale:{borderColor:'#2b4057'},crosshair:{mode:0}})}
-function init(){priceChart=mkChart('pricechart',470);candle=priceChart.addCandlestickSeries({upColor:'#20bf86',downColor:'#f05c6c',borderUpColor:'#20bf86',borderDownColor:'#f05c6c',wickUpColor:'#20bf86',wickDownColor:'#f05c6c'});ema20s=priceChart.addLineSeries({color:'#e8b45c',lineWidth:2});ema50s=priceChart.addLineSeries({color:'#4e9af3',lineWidth:2});bbu=priceChart.addLineSeries({color:'#9575d6',lineStyle:2});bbl=priceChart.addLineSeries({color:'#9575d6',lineStyle:2});vols=priceChart.addHistogramSeries({priceScaleId:'volume'});priceChart.priceScale('volume').applyOptions({scaleMargins:{top:.84,bottom:0},visible:false});rsiChart=mkChart('rsichart',120);rsiLine=rsiChart.addLineSeries({color:'#d38bff',lineWidth:2});rsiChart.addLineSeries({color:'#64788f',lineStyle:2}).setData([]);macdChart=mkChart('macdchart',120);macdLine=macdChart.addLineSeries({color:'#45a3ff',lineWidth:2});macdSig=macdChart.addLineSeries({color:'#f1b956',lineWidth:2});hist=macdChart.addHistogramSeries();new ResizeObserver(resize).observe(document.querySelector('.chart-wrap'));sizeDraw();priceChart.timeScale().subscribeVisibleTimeRangeChange(paintDraw)}
-function resize(){for(let [ch,id,h] of [[priceChart,'pricechart',470],[rsiChart,'rsichart',120],[macdChart,'macdchart',120]])ch.applyOptions({width:$(id).clientWidth,height:$(id).clientHeight});sizeDraw();paintDraw()}
-function ema(a,p){let k=2/(p+1),v=a[0];return a.map((x,i)=>{v=i?x*k+v*(1-k):x;return v})}function calcInd(){if(!bars.length)return;let c=bars.map(x=>x.close),e20=ema(c,20),e50=ema(c,50),u=[],l=[],r=[],m=[],s=[],h=[];let gains=0,loss=0;for(let i=0;i<c.length;i++){let win=c.slice(Math.max(0,i-19),i+1),avg=win.reduce((a,b)=>a+b,0)/win.length,sd=Math.sqrt(win.reduce((a,b)=>a+(b-avg)**2,0)/win.length);u.push(avg+2*sd);l.push(avg-2*sd);if(i){let d=c[i]-c[i-1];gains=(gains*13+Math.max(d,0))/14;loss=(loss*13+Math.max(-d,0))/14}r.push(i===0?50:100-100/(1+(loss===0?99:gains/loss)));}let e12=ema(c,12),e26=ema(c,26);m=e12.map((x,i)=>x-e26[i]);s=ema(m,9);h=m.map((x,i)=>x-s[i]);let ts=bars.map(x=>x.time);let dat=(arr)=>arr.map((v,i)=>({time:ts[i],value:v}));ema20s.setData($('ema20').checked&&indOn?dat(e20):[]);ema50s.setData($('ema50').checked&&indOn?dat(e50):[]);bbu.setData($('bb').checked&&indOn?dat(u):[]);bbl.setData($('bb').checked&&indOn?dat(l):[]);vols.setData($('volume').checked&&indOn?bars.map(x=>({time:x.time,value:x.volume,color:x.close>=x.open?'#1b614d':'#5d2f3b'})):[]);rsiLine.setData(indOn?dat(r):[]);macdLine.setData(indOn?dat(m):[]);macdSig.setData(indOn?dat(s):[]);hist.setData(indOn?dat(h).map((x,i)=>({...x,color:h[i]>=0?'#1d7258':'#7b3543'})):[]);return{e20,e50,r,m,s,h,u,l}}
-async function load(){ $('connection').textContent='Fetching…';try{let res=await fetch(`/api/history?symbol=${symbol}&tf=${tf}&limit=350`),j=await res.json();if(!j.ok)throw Error(j.error);bars=j.candles;candle.setData(bars);let z=calcInd();priceChart.timeScale().fitContent();rsiChart.timeScale().fitContent();macdChart.timeScale().fitContent();let last=bars.at(-1);$('last').textContent=nfmt(last.close);$('emas').textContent=nfmt(z.e20.at(-1))+' / '+nfmt(z.e50.at(-1));$('rsi').textContent=z.r.at(-1).toFixed(1);await getSignal();$('connection').textContent='● Data loaded';$('connection').className='green';paintDraw();}catch(e){$('connection').textContent='Feed error '+e.message}}
-async function poll(){try{let j=await(await fetch(`/api/history?symbol=${symbol}&tf=${tf}&limit=50`)).json();if(!j.ok)return;let incoming=j.candles.at(-1),last=bars.at(-1);if(last&&incoming.time===last.time){bars[bars.length-1]=incoming}else if(last&&incoming.time>last.time){bars.push(incoming);if(bars.length>600)bars.shift()}else return;candle.update(incoming);calcInd();$('last').textContent=nfmt(incoming.close);$('connection').textContent='● Live refresh';checkAlerts(incoming.close);paintDraw()}catch(e){$('connection').textContent='Feed reconnecting'}}
-async function getSignal(){try{let z=calcInd(),last=bars.at(-1),bull=z.e20.at(-1)>z.e50.at(-1)&&z.r.at(-1)>50&&z.m.at(-1)>z.s.at(-1),bear=z.e20.at(-1)<z.e50.at(-1)&&z.r.at(-1)<50&&z.m.at(-1)<z.s.at(-1);let vote=[z.e20.at(-1)>z.e50.at(-1),z.r.at(-1)>50,z.m.at(-1)>z.s.at(-1)].filter(Boolean).length;signalData={signal:bull?'BUY':bear?'SELL':'WAIT',agreement:Math.round(Math.max(vote,3-vote)/3*100),reasons:[z.e20.at(-1)>z.e50.at(-1)?'EMA bullish':'EMA bearish','RSI '+z.r.at(-1).toFixed(1),z.m.at(-1)>z.s.at(-1)?'MACD bullish':'MACD bearish']};$('signal').innerHTML=`<b class="${bull?'green':bear?'red':''}">${signalData.signal}</b> · Agreement ${signalData.agreement}%<br>${signalData.reasons.join(' · ')}`;$('assistant').textContent=`${symbol} ${tf}: ${signalData.signal} signal. ${signalData.reasons.join(', ')}. Rule-based analysis, not predictive AI.`}catch(e){}}
-async function markets(){try{let j=await(await fetch('/api/markets')).json();if(j.ok){$('market').innerHTML=j.markets.map(x=>`<option>${x.symbol}</option>`).join('');if(j.markets.some(x=>x.symbol==='BTCUSD'))$('market').value='BTCUSD'}}catch(e){}}
-function sizeDraw(){let c=$('draw'),box=$('pricechart').getBoundingClientRect();c.width=box.width*devicePixelRatio;c.height=box.height*devicePixelRatio;c.style.width=box.width+'px';c.style.height=box.height+'px';c.getContext('2d').setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0)}
-function xy(p){return{x:priceChart.timeScale().timeToCoordinate(p.time),y:candle.priceToCoordinate(p.price)}}function paintDraw(){if(!priceChart)return;let c=$('draw'),ctx=c.getContext('2d'),w=$('pricechart').clientWidth,h=$('pricechart').clientHeight;ctx.clearRect(0,0,w,h);draws.forEach(d=>{let a=xy(d.a),b=d.b?xy(d.b):a;if(a.x==null||a.y==null)return;ctx.strokeStyle=d.color||'#e5b85f';ctx.fillStyle=(d.color||'#e5b85f')+'24';ctx.lineWidth=1.5;ctx.beginPath();if(d.tool==='horizontal'){ctx.moveTo(0,a.y);ctx.lineTo(w,a.y)}else if(d.tool==='vertical'){ctx.moveTo(a.x,0);ctx.lineTo(a.x,h)}else if(['trend','ray','measure'].includes(d.tool)){ctx.moveTo(a.x,a.y);ctx.lineTo(d.tool==='ray'?w:b.x,b.y);if(d.tool==='measure')ctx.fillText(`${(b.price-a.price).toFixed(2)} (${((b.price-a.price)/a.price*100).toFixed(2)}%)`,b.x,b.y-8)}else if(['rectangle','long','short'].includes(d.tool)){ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);ctx.fill();ctx.stroke();if(['long','short'].includes(d.tool)){let entry=(d.a.price+d.b.price)/2,sl=d.tool==='long'?Math.max(d.a.price,d.b.price):Math.min(d.a.price,d.b.price),tp=d.tool==='long'?Math.min(d.a.price,d.b.price):Math.max(d.a.price,d.b.price);ctx.fillText(d.tool.toUpperCase()+' • drag anchors for rough levels',Math.min(a.x,b.x)+4,Math.min(a.y,b.y)+15)}}else if(d.tool==='fib'){ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();[0,.236,.382,.5,.618,.786,1].forEach(k=>{let yy=a.y+(b.y-a.y)*k;ctx.beginPath();ctx.moveTo(Math.min(a.x,b.x),yy);ctx.lineTo(Math.max(a.x,b.x)+80,yy);ctx.stroke();ctx.fillText((k*100).toFixed(1)+'%',Math.max(a.x,b.x)+3,yy-3)})}else if(d.tool==='text')ctx.fillText(d.text||'Note',a.x,a.y);ctx.stroke()})}
-function chartPoint(e){let r=$('draw').getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top,t=priceChart.timeScale().coordinateToTime(x),p=candle.coordinateToPrice(y);if(!t||p==null)return null;return{time:typeof t==='number'?t:t.timestamp,price:p}}
-function chooseTool(t){tool=t;pending=null;document.querySelectorAll('[data-tool]').forEach(b=>b.classList.toggle('activeTool',b.dataset.tool===t));$('draw').style.pointerEvents=t==='cursor'?'none':'auto'}
-$('toolbar').onclick=e=>{let b=e.target.closest('[data-tool]');if(b)chooseTool(b.dataset.tool)};$('draw').onclick=e=>{let p=chartPoint(e);if(!p)return;if(tool==='erase'){draws.pop()}else if(['horizontal','vertical'].includes(tool)){draws.push({tool,a:p})}else if(tool==='text'){let txt=prompt('Chart text');if(txt)draws.push({tool,a:p,text:txt})}else if(!pending){pending=p;return}else{draws.push({tool,a:pending,b:p});pending=null}saveDraw();paintDraw()};function saveDraw(){localStorage.setItem('prodraws',JSON.stringify(draws))}
-$('undo').onclick=()=>{draws.pop();saveDraw();paintDraw()};$('clear').onclick=()=>{if(confirm('Remove all drawings?')){draws=[];saveDraw();paintDraw()}};$('fit').onclick=()=>priceChart.timeScale().fitContent();$('indtoggle').onclick=()=>{indOn=!indOn;$('indtoggle').textContent='Indicators: '+(indOn?'ON':'OFF');calcInd()};['ema20','ema50','bb','volume'].forEach(id=>$(id).onchange=calcInd);
-function updateTicket(){let en=+$('entry').value||bars.at(-1)?.close||0,qty=+$('qty').value||0,lev=+$('leverage').value,sl=+$('stop').value||0,tp=+$('target').value||0,notional=en*qty,risk=sl?Math.abs(en-sl)*qty:0,rr=sl&&tp?Math.abs(tp-en)/Math.abs(en-sl):0,margin=notional/lev;$('levlabel').textContent=lev+'×';$('ticketcalc').innerHTML=`Notional: ${nfmt(notional)}<br>Estimated margin: ${nfmt(margin)}<br>Risk at SL: ${nfmt(risk)}<br>Reward/Risk: ${rr?('1:'+rr.toFixed(2)):'—'}<br>Approx. liquidation price: ${nfmt(side==='LONG'?en*(1-1/lev):en*(1+1/lev))}`;return{en,qty,lev,sl,tp,notional,margin,risk,rr}}
-['entry','qty','stop','target','leverage','wallet'].forEach(id=>$(id).addEventListener('input',updateTicket));$('longside').onclick=()=>{side='LONG';$('longside').classList.add('active');$('shortside').classList.remove('active');updateTicket()};$('shortside').onclick=()=>{side='SHORT';$('shortside').classList.add('active');$('longside').classList.remove('active');updateTicket()};
-$('paperorder').onclick=()=>{let v=updateTicket();if(v.qty<=0||v.en<=0){alert('Set entry and quantity first');return}let item={id:Date.now(),symbol,side,entry:v.en,qty:v.qty,lev:v.lev,sl:v.sl,tp:v.tp,margin:v.margin,opened:Date.now(),type:$('otype').value,status:'OPEN'};if($('otype').value==='Limit'&&$('limitprice').value){paper.orders.push({...item,entry:+$('limitprice').value,status:'PENDING'})}else paper.positions.push(item);savePaper();renderTabs()};function savePaper(){localStorage.setItem('propaper',JSON.stringify(paper))}
-function renderTabs(){let rows=activeTab==='positions'?paper.positions:activeTab==='orders'?paper.orders:activeTab==='history'?paper.history:[];if(activeTab==='watch'){$('tabcontent').innerHTML='Watchlist: '+symbol+' (current market)';return}if(!rows.length){$('tabcontent').innerHTML='No '+activeTab+' yet';return}let isOpen=activeTab==='positions'||activeTab==='orders';$('tabcontent').innerHTML='<table><tr><th>Market</th><th>Side</th><th>Entry</th><th>Qty</th><th>SL</th><th>TP</th><th>Action</th></tr>'+rows.map(t=>`<tr><td>${t.symbol}</td><td class="${t.side==='LONG'?'green':'red'}">${t.side}</td><td>${nfmt(t.entry)}</td><td>${t.qty}</td><td>${nfmt(t.sl)}</td><td>${nfmt(t.tp)}</td><td>${isOpen?`<button onclick="closePaper(${t.id},'${activeTab}')">${activeTab==='orders'?'Cancel':'Close'}</button>`:nfmt(t.pnl)}</td></tr>`).join('')+'</table>'}
-window.closePaper=(id,tab)=>{let list=tab==='orders'?paper.orders:paper.positions,t=list.find(x=>x.id===id);if(!t)return;if(tab==='orders'){paper.orders=paper.orders.filter(x=>x.id!==id)}else{let ex=Number(prompt('Enter simulated exit price',bars.at(-1)?.close));if(!ex)return;let pnl=(t.side==='LONG'?ex-t.entry:t.entry-ex)*t.qty;t.pnl=pnl;t.exit=ex;t.closed=Date.now();paper.wallet+=pnl;paper.history.push(t);paper.positions=paper.positions.filter(x=>x.id!==id)}savePaper();renderTabs()};document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{activeTab=b.dataset.tab;renderTabs()});
-function renderAlerts(){$('alertlist').innerHTML=alerts.map((a,i)=>`<div class="result">${a.dir} ${nfmt(a.price)} ${a.hit?'TRIGGERED':'waiting'} <button onclick="delAlert(${i})">×</button></div>`).join('')};window.delAlert=i=>{alerts.splice(i,1);localStorage.setItem('proalerts',JSON.stringify(alerts));renderAlerts()};$('addalert').onclick=()=>{let p=+$('alertprice').value;if(!p)return;alerts.push({dir:$('alertdir').value,price:p,hit:false});localStorage.setItem('proalerts',JSON.stringify(alerts));renderAlerts()};function checkAlerts(p){alerts.forEach(a=>{if(!a.hit&&((a.dir==='Above'&&p>=a.price)||(a.dir==='Below'&&p<=a.price))){a.hit=true;alert(`${symbol} price alert ${a.dir} ${a.price}`)}});localStorage.setItem('proalerts',JSON.stringify(alerts));renderAlerts()}
-$('market').onchange=()=>{symbol=$('market').value;load()};$('timeframe').onchange=()=>{tf=$('timeframe').value;load()};$('reload').onclick=load;$('mtf').onclick=async()=>{let out=[];for(let t of ['5m','15m','1h','4h']){try{let j=await(await fetch(`/api/history?symbol=${symbol}&tf=${t}&limit=180`)).json();if(!j.ok){out.push(t+': unavailable');continue}let c=j.candles.map(x=>x.close),a=ema(c,20).at(-1),b=ema(c,50).at(-1);out.push(t+': '+(a>b?'bullish':'bearish'))}catch(e){out.push(t+': error')}}$('mtfout').innerHTML=out.join('<br>')};document.querySelectorAll('.ask').forEach(b=>b.onclick=()=>{let q=b.dataset.q;$('assistant').textContent=signalData?`${signalData.signal}: ${signalData.reasons.join('. ')}. ${q}. This is indicator-based commentary only.`:'Analysis still loading'});init();markets().then(load);updateTicket();renderTabs();renderAlerts();setInterval(poll,3500);setInterval(getSignal,25000);
-</script></body></html>'''
-if __name__=='__main__':app.run(host='0.0.0.0',port=int(os.environ.get('PORT',5000)),debug=False)
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        result = delta_get("/v2/tickers/" + symbol, ttl=3)
+        return jsonify(ok=True, ticker=result)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError) as exc:
+        app.logger.warning("Ticker request failed: %s", exc)
+        return jsonify(ok=False, error="Ticker data is temporarily unavailable"), 502
+
+
+@app.get("/api/orderbook")
+def orderbook():
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        try:
+            depth = max(1, min(int(request.args.get("depth", 15)), 50))
+        except ValueError:
+            raise ValueError("Depth must be a whole number")
+        result = delta_get("/v2/l2orderbook/" + symbol, {"depth": depth}, ttl=1)
+        return jsonify(ok=True, orderbook=result)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError) as exc:
+        app.logger.warning("Order book request failed: %s", exc)
+        return jsonify(ok=False, error="Order book is temporarily unavailable"), 502
+
+
+@app.get("/api/analysis")
+def analysis():
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        timeframe = request.args.get("timeframe") or request.args.get("tf") or "5m"
+        result = analyze(get_candles(symbol, timeframe, 250))
+        return jsonify(ok=True, analysis=result, symbol=symbol, timeframe=timeframe)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError) as exc:
+        app.logger.warning("Analysis request failed: %s", exc)
+        return jsonify(ok=False, error="Analysis data is temporarily unavailable"), 502
+
+
+@app.get("/api/multi-timeframe")
+def multi_timeframe():
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        output = []
+        for timeframe in ("5m", "15m", "1h", "4h"):
+            try:
+                result = analyze(get_candles(symbol, timeframe, 180))
+                output.append({
+                    "timeframe": timeframe, "signal": result["signal"],
+                    "confidence": result["confidence"], "price": result["price"]
+                })
+            except (ValueError, requests.RequestException, DeltaAPIError) as exc:
+                app.logger.info("MTF %s unavailable: %s", timeframe, exc)
+                output.append({"timeframe": timeframe, "signal": "UNAVAILABLE", "error": "Data unavailable"})
+        return jsonify(ok=True, results=output)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+
+
+@app.get("/api/trading/status")
+def trading_status():
+    # Real order placement intentionally remains locked until a secure approval
+    # workflow and exchange account safeguards have been implemented.
+    return jsonify(
+        ok=True, real_trading_enabled=False,
+        message="Real trading is locked. Analysis and paper trading only."
+    )
+
+
+@app.errorhandler(404)
+def not_found(_error):
+    if request.path.startswith("/api/"):
+        return jsonify(ok=False, error="API endpoint not found"), 404
+    return "Page not found", 404
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False)
