@@ -104,11 +104,15 @@ def test_markets_only_returns_live_perpetual_contracts(monkeypatch):
 
 def test_universal_stock_history_uses_configured_provider(monkeypatch):
     monkeypatch.setattr(terminal, "TWELVEDATA_KEY", "test-key")
-    monkeypatch.setattr(terminal, "external_json", lambda url, params=None, ttl=0: {
-        "values": [
-            {"datetime": "2026-12-04", "open": "10", "high": "12", "low": "9", "close": "11", "volume": "100"}
-        ]
-    })
+    captured = {}
+    def fake_external_json(url, params=None, ttl=0):
+        captured.update(params or {})
+        return {
+            "values": [
+                {"datetime": "2026-12-04", "open": "10", "high": "12", "low": "9", "close": "11", "volume": "100"}
+            ]
+        }
+    monkeypatch.setattr(terminal, "external_json", fake_external_json)
     response = terminal.app.test_client().get(
         "/api/universal-history?asset=stock&symbol=INFY&exchange=NSE&tf=1d"
     )
@@ -116,6 +120,7 @@ def test_universal_stock_history_uses_configured_provider(monkeypatch):
     candle = response.get_json()["candles"][0]
     assert candle["close"] == 11.0
     assert candle["volume"] == 100.0
+    assert captured["timezone"] == "UTC"
 
 
 def test_stock_search_requires_server_side_key(monkeypatch):
@@ -135,3 +140,11 @@ def test_universal_search_crypto(monkeypatch):
     response = terminal.app.test_client().get("/api/universal-search?q=BTC&asset=crypto")
     assert response.status_code == 200
     assert {x["symbol"] for x in response.get_json()["results"]} == {"BTCUSD", "BTCUSDT"}
+
+
+def test_universal_history_rejects_unknown_asset():
+    response = terminal.app.test_client().get(
+        "/api/universal-history?asset=forex&symbol=EURUSD&tf=5m"
+    )
+    assert response.status_code == 400
+    assert "Asset must be crypto or stock" in response.get_json()["error"]
