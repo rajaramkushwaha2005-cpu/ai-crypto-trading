@@ -1,7 +1,7 @@
 name: Python tests
 on:
   push:
-    branches: ["main", "upgrade/**"]
+    branches: ["main", "upgrade/**", "feature/**"]
   pull_request:
     branches: ["main"]
 jobs:
