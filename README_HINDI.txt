@@ -4,7 +4,8 @@ Professional-style market analysis dashboard for Delta Exchange India.
 
 ## Features
 - Flask backend serves the dashboard from `templates/index.html`.
-- Public market list, candle history, ticker and Level-2 order-book proxy endpoints.
+- Delta Exchange India perpetual markets plus searchable Binance USDT/USDC spot crypto markets.
+- Unified crypto/stock search and chart history endpoints. Stocks use Twelve Data for NSE/BSE and supported global exchanges.
 - Multiple timeframes, Lightweight Charts, EMA 20/50, RSI 14, MACD, Bollinger bands and volume.
 - Rule-based indicator agreement signal and 5m/15m/1h/4h multi-timeframe analysis.
 - Risk/reward calculator, browser price alerts and local paper-trading journal.
@@ -23,8 +24,14 @@ For Render, build with `pip install -r requirements.txt` and start with `gunicor
 
 ## Environment
 - `DELTA_BASE_URL` defaults to `https://api.india.delta.exchange`.
+- `TWELVEDATA_API_KEY` is required for stock symbol search and candles. Add it only in Render → Environment; never commit it to GitHub. Twelve Data exchange entitlements and plan limits determine whether Indian/global symbols are delayed or real-time.
 - Public market data does not need private API credentials.
 - Never place exchange API secrets in browser JavaScript, HTML, GitHub, or screenshots.
+
+## Multi-market rollout notes
+- Crypto search covers active Delta India markets and Binance spot pairs. Exchange availability and regional restrictions may affect access.
+- Stock search/history is routed through Twelve Data. Configure `TWELVEDATA_API_KEY` in Render. NSE and many international feeds can be delayed or plan-restricted; confirm entitlements before relying on prices.
+- The first multi-market release reuses the existing chart/indicator engine. Stock order-book depth, WebSocket streaming, advanced indicator library and a trained AI model are not included yet.
 
 ## Honest limitations
 - Signals are deterministic technical-indicator rules, **not an AI/ML prediction model** and not investment advice.
