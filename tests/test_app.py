@@ -100,3 +100,38 @@ def test_markets_only_returns_live_perpetual_contracts(monkeypatch):
     assert symbols == ["BTCUSD"]
     assert captured["contract_types"] == "perpetual_futures"
     assert captured["states"] == "live"
+
+
+def test_universal_stock_history_uses_configured_provider(monkeypatch):
+    monkeypatch.setattr(terminal, "TWELVEDATA_KEY", "test-key")
+    monkeypatch.setattr(terminal, "external_json", lambda url, params=None, ttl=0: {
+        "values": [
+            {"datetime": "2026-12-04", "open": "10", "high": "12", "low": "9", "close": "11", "volume": "100"}
+        ]
+    })
+    response = terminal.app.test_client().get(
+        "/api/universal-history?asset=stock&symbol=INFY&exchange=NSE&tf=1d"
+    )
+    assert response.status_code == 200
+    candle = response.get_json()["candles"][0]
+    assert candle["close"] == 11.0
+    assert candle["volume"] == 100.0
+
+
+def test_stock_search_requires_server_side_key(monkeypatch):
+    monkeypatch.setattr(terminal, "TWELVEDATA_KEY", "")
+    response = terminal.app.test_client().get("/api/universal-search?q=RELIANCE&asset=stocks")
+    assert response.status_code == 502
+    assert "TWELVEDATA_API_KEY" in response.get_json()["error"]
+
+
+def test_universal_search_crypto(monkeypatch):
+    monkeypatch.setattr(terminal, "delta_get", lambda *args, **kwargs: [
+        {"symbol": "BTCUSD", "description": "Bitcoin", "contract_type": "perpetual_futures", "state": "live"}
+    ])
+    monkeypatch.setattr(terminal, "external_json", lambda *args, **kwargs: {
+        "symbols": [{"symbol": "BTCUSDT", "baseAsset": "BTC", "quoteAsset": "USDT", "status": "TRADING"}]
+    })
+    response = terminal.app.test_client().get("/api/universal-search?q=BTC&asset=crypto")
+    assert response.status_code == 200
+    assert {x["symbol"] for x in response.get_json()["results"]} == {"BTCUSD", "BTCUSDT"}
