@@ -79,3 +79,24 @@ def test_real_trading_is_locked():
     response = terminal.app.test_client().get("/api/trading/status")
     assert response.status_code == 200
     assert response.get_json()["real_trading_enabled"] is False
+
+
+
+def test_markets_only_returns_live_perpetual_contracts(monkeypatch):
+    captured = {}
+
+    def fake_delta_get(path, params=None, ttl=0):
+        captured.update(params or {})
+        return [
+            {"symbol": "C-BTC-32000-290127", "contract_type": "call_options", "state": "live"},
+            {"symbol": "BTCUSD", "contract_type": "perpetual_futures", "state": "live"},
+            {"symbol": "ETHUSD", "contract_type": "perpetual_futures", "state": "expired"},
+        ]
+
+    monkeypatch.setattr(terminal, "delta_get", fake_delta_get)
+    response = terminal.app.test_client().get("/api/markets")
+    assert response.status_code == 200
+    symbols = [item["symbol"] for item in response.get_json()["markets"]]
+    assert symbols == ["BTCUSD"]
+    assert captured["contract_types"] == "perpetual_futures"
+    assert captured["states"] == "live"
