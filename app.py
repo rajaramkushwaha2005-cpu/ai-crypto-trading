@@ -1,6 +1,6 @@
+import math
 import os
 import time
-from functools import wraps
 
 import requests
 from flask import Flask, jsonify, render_template, request
@@ -16,7 +16,7 @@ TIMEFRAMES = {
 }
 CACHE = {}
 SESSION = requests.Session()
-SESSION.headers.update({"Accept": "application/json", "User-Agent": "AI-Crypto-Pro-Terminal/2.0"})
+SESSION.headers.update({"Accept": "application/json", "User-Agent": "AI-Crypto-Pro-Terminal/2.1"})
 
 
 class DeltaAPIError(RuntimeError):
@@ -35,6 +35,12 @@ def delta_get(path, params=None, ttl=0):
         raise DeltaAPIError(str(payload.get("error", "Delta Exchange API error")))
     value = payload.get("result", payload) if isinstance(payload, dict) else payload
     if ttl:
+        if len(CACHE) > 500:
+            expired = [item for item, entry in CACHE.items() if now - entry["time"] > 300]
+            for item in expired:
+                CACHE.pop(item, None)
+            if len(CACHE) > 500:
+                CACHE.pop(next(iter(CACHE)))
         CACHE[key] = {"time": now, "value": value}
     return value
 
@@ -49,27 +55,37 @@ def safe_symbol(value):
 def get_candles(symbol, timeframe, limit=350):
     if timeframe not in TIMEFRAMES:
         raise ValueError("Unsupported timeframe")
-    limit = max(50, min(int(limit), 1000))
+    try:
+        limit = max(55, min(int(limit), 1000))
+    except (TypeError, ValueError):
+        raise ValueError("Limit must be a whole number")
     end = int(time.time())
     start = end - TIMEFRAMES[timeframe] * limit
     rows = delta_get("/v2/history/candles", {
         "resolution": timeframe, "symbol": symbol, "start": start, "end": end
-    })
-    candles = []
+    }, ttl=2)
+    by_time = {}
     for row in rows or []:
         try:
-            candles.append({
+            candle = {
                 "time": int(row["time"]),
                 "open": float(row["open"]),
                 "high": float(row["high"]),
                 "low": float(row["low"]),
                 "close": float(row["close"]),
                 "volume": float(row.get("volume") or 0)
-            })
-        except (KeyError, TypeError, ValueError):
+            }
+            values = [candle[k] for k in ("open", "high", "low", "close", "volume")]
+            if not all(math.isfinite(v) for v in values):
+                continue
+            if candle["low"] > min(candle["open"], candle["close"]) or candle["high"] < max(candle["open"], candle["close"]):
+                continue
+            if candle["low"] > candle["high"] or candle["volume"] < 0:
+                continue
+            by_time[candle["time"]] = candle
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
-    candles.sort(key=lambda item: item["time"])
-    return candles
+    return [by_time[t] for t in sorted(by_time)][-limit:]
 
 
 def ema(values, period):
@@ -83,52 +99,58 @@ def ema(values, period):
 
 
 def rsi(values, period=14):
-    if len(values) < 2:
+    if len(values) <= period:
         return [50.0] * len(values)
-    gains, losses = 0.0, 0.0
-    result = [50.0]
-    for index in range(1, len(values)):
-        change = values[index] - values[index - 1]
+    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
+    gains = sum(max(change, 0.0) for change in changes[:period]) / period
+    losses = sum(max(-change, 0.0) for change in changes[:period]) / period
+    result = [50.0] * period
+
+    def current_rsi(avg_gain, avg_loss):
+        if avg_loss == 0:
+            return 100.0 if avg_gain > 0 else 50.0
+        return 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
+
+    result.append(current_rsi(gains, losses))
+    for change in changes[period:]:
         gains = (gains * (period - 1) + max(change, 0.0)) / period
         losses = (losses * (period - 1) + max(-change, 0.0)) / period
-        if losses == 0:
-            result.append(100.0 if gains > 0 else 50.0)
-        else:
-            result.append(100.0 - 100.0 / (1.0 + gains / losses))
+        result.append(current_rsi(gains, losses))
     return result
 
 
 def analyze(candles):
     if len(candles) < 55:
-        raise ValueError("At least 55 candles are needed for reliable indicator calculation")
+        raise ValueError("At least 55 candles are needed for indicator calculation")
     closes = [item["close"] for item in candles]
     e20, e50 = ema(closes, 20), ema(closes, 50)
     rsi_values = rsi(closes, 14)
     macd_line = [a - b for a, b in zip(ema(closes, 12), ema(closes, 26))]
     macd_signal = ema(macd_line, 9)
-    last = closes[-1]
     checks = [
         e20[-1] > e50[-1],
         rsi_values[-1] > 50,
         macd_line[-1] > macd_signal[-1]
     ]
-    score = sum(1 if item else -1 for item in checks)
-    signal = "BUY" if score == 3 else "SELL" if score == -3 else "WAIT"
-    confidence = round(abs(score) / 3 * 100)
+    bullish_votes = sum(checks)
+    bearish_votes = len(checks) - bullish_votes
+    signal = "BUY" if bullish_votes == 3 else "SELL" if bearish_votes == 3 else "WAIT"
+    agreement = round(max(bullish_votes, bearish_votes) / len(checks) * 100)
     reasons = [
         "EMA 20 above EMA 50" if checks[0] else "EMA 20 below EMA 50",
         "RSI 14: {:.1f}".format(rsi_values[-1]),
-        "MACD bullish crossover bias" if checks[2] else "MACD bearish crossover bias"
+        "MACD bullish momentum" if checks[2] else "MACD bearish momentum"
     ]
     if 45 <= rsi_values[-1] <= 55:
         reasons.append("RSI is near its neutral zone; momentum is not decisive")
     if signal == "WAIT":
         reasons.append("Indicators are mixed; wait for confirmation")
     return {
-        "signal": signal, "confidence": confidence, "price": last,
-        "ema20": e20[-1], "ema50": e50[-1], "rsi": rsi_values[-1],
-        "macd": macd_line[-1], "macd_signal": macd_signal[-1],
-        "reasons": reasons,
+        "signal": signal, "confidence": agreement, "agreement": agreement,
+        "bullish_votes": bullish_votes, "bearish_votes": bearish_votes,
+        "price": closes[-1], "ema20": e20[-1], "ema50": e50[-1],
+        "rsi": rsi_values[-1], "macd": macd_line[-1],
+        "macd_signal": macd_signal[-1], "reasons": reasons,
         "updated": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
         "disclaimer": "Rule-based technical analysis, not a prediction or guarantee."
     }
@@ -141,7 +163,7 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return jsonify(ok=True, service="AI Crypto Pro Terminal", version="2.0")
+    return jsonify(ok=True, service="AI Crypto Pro Terminal", version="2.1")
 
 
 @app.get("/api/markets")
@@ -154,14 +176,14 @@ def markets():
             status = str(product.get("trading_status", "")).lower()
             if symbol and status not in ("suspended", "delisted", "expired"):
                 output.append({
-                    "symbol": symbol,
-                    "name": product.get("description") or symbol,
-                    "product_id": product.get("id"),
-                    "contract_type": product.get("contract_type")
+                    "symbol": symbol, "name": product.get("description") or symbol,
+                    "product_id": product.get("id"), "contract_type": product.get("contract_type")
                 })
+        output.sort(key=lambda item: (item["symbol"] != "BTCUSD", item["symbol"]))
         return jsonify(ok=True, markets=output)
-    except Exception as exc:
-        return jsonify(ok=False, error=str(exc)), 502
+    except (requests.RequestException, ValueError, DeltaAPIError) as exc:
+        app.logger.warning("Market list request failed: %s", exc)
+        return jsonify(ok=False, error="Market list is temporarily unavailable"), 502
 
 
 @app.get("/api/history")
@@ -171,8 +193,11 @@ def history():
         timeframe = request.args.get("tf") or request.args.get("timeframe") or "5m"
         candles = get_candles(symbol, timeframe, request.args.get("limit", 350))
         return jsonify(ok=True, candles=candles, symbol=symbol, timeframe=timeframe)
-    except Exception as exc:
-        return jsonify(ok=False, error=str(exc)), 400 if isinstance(exc, ValueError) else 502
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError, KeyError, TypeError, ValueError) as exc:
+        app.logger.warning("Candle request failed: %s", exc)
+        return jsonify(ok=False, error="Market candle data is temporarily unavailable"), 502
 
 
 @app.get("/api/ticker")
@@ -181,19 +206,28 @@ def ticker():
         symbol = safe_symbol(request.args.get("symbol"))
         result = delta_get("/v2/tickers/" + symbol, ttl=3)
         return jsonify(ok=True, ticker=result)
-    except Exception as exc:
-        return jsonify(ok=False, error=str(exc)), 502
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError) as exc:
+        app.logger.warning("Ticker request failed: %s", exc)
+        return jsonify(ok=False, error="Ticker data is temporarily unavailable"), 502
 
 
 @app.get("/api/orderbook")
 def orderbook():
     try:
         symbol = safe_symbol(request.args.get("symbol"))
-        depth = max(1, min(int(request.args.get("depth", 15)), 50))
+        try:
+            depth = max(1, min(int(request.args.get("depth", 15)), 50))
+        except ValueError:
+            raise ValueError("Depth must be a whole number")
         result = delta_get("/v2/l2orderbook/" + symbol, {"depth": depth}, ttl=1)
         return jsonify(ok=True, orderbook=result)
-    except Exception as exc:
-        return jsonify(ok=False, error=str(exc)), 502
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError) as exc:
+        app.logger.warning("Order book request failed: %s", exc)
+        return jsonify(ok=False, error="Order book is temporarily unavailable"), 502
 
 
 @app.get("/api/analysis")
@@ -201,39 +235,42 @@ def analysis():
     try:
         symbol = safe_symbol(request.args.get("symbol"))
         timeframe = request.args.get("timeframe") or request.args.get("tf") or "5m"
-        candles = get_candles(symbol, timeframe, 250)
-        result = analyze(candles)
+        result = analyze(get_candles(symbol, timeframe, 250))
         return jsonify(ok=True, analysis=result, symbol=symbol, timeframe=timeframe)
-    except Exception as exc:
-        return jsonify(ok=False, error=str(exc)), 400 if isinstance(exc, ValueError) else 502
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError) as exc:
+        app.logger.warning("Analysis request failed: %s", exc)
+        return jsonify(ok=False, error="Analysis data is temporarily unavailable"), 502
 
 
 @app.get("/api/multi-timeframe")
 def multi_timeframe():
     try:
         symbol = safe_symbol(request.args.get("symbol"))
-        frames = ["5m", "15m", "1h", "4h"]
         output = []
-        for timeframe in frames:
+        for timeframe in ("5m", "15m", "1h", "4h"):
             try:
                 result = analyze(get_candles(symbol, timeframe, 180))
-                output.append({"timeframe": timeframe, "signal": result["signal"], "confidence": result["confidence"], "price": result["price"]})
-            except Exception as exc:
-                output.append({"timeframe": timeframe, "signal": "UNAVAILABLE", "error": str(exc)})
+                output.append({
+                    "timeframe": timeframe, "signal": result["signal"],
+                    "confidence": result["confidence"], "price": result["price"]
+                })
+            except (ValueError, requests.RequestException, DeltaAPIError) as exc:
+                app.logger.info("MTF %s unavailable: %s", timeframe, exc)
+                output.append({"timeframe": timeframe, "signal": "UNAVAILABLE", "error": "Data unavailable"})
         return jsonify(ok=True, results=output)
-    except Exception as exc:
+    except ValueError as exc:
         return jsonify(ok=False, error=str(exc)), 400
 
 
 @app.get("/api/trading/status")
 def trading_status():
-    configured = bool(os.getenv("DELTA_API_KEY") and os.getenv("DELTA_API_SECRET"))
-    # Real order placement intentionally remains locked until account authentication,
-    # CSRF protection, explicit per-order confirmation and risk limits are implemented.
+    # Real order placement intentionally remains locked until a secure approval
+    # workflow and exchange account safeguards have been implemented.
     return jsonify(
         ok=True, real_trading_enabled=False,
-        credentials_configured=configured,
-        message="Real trading is locked. Paper trading and analysis only."
+        message="Real trading is locked. Analysis and paper trading only."
     )
 
 
