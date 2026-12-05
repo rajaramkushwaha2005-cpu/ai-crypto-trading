@@ -47,7 +47,7 @@ def delta_get(path, params=None, ttl=0):
 
 def safe_symbol(value):
     symbol = (value or "BTCUSD").strip().upper()
-    if not symbol or len(symbol) > 40 or not all(c.isalnum() or c in "-_" for c in symbol):
+    if not symbol or len(symbol) > 40 or not all(c.isalnum() or c in "-_." for c in symbol):
         raise ValueError("Invalid market symbol")
     return symbol
 
@@ -408,6 +408,25 @@ def api_universal_history():
     except (requests.RequestException, DeltaAPIError, KeyError, TypeError) as exc:
         app.logger.warning("Universal history failed: %s", exc)
         return jsonify(ok=False, error=str(exc)), 502
+
+
+
+@app.get("/api/universal-multi-timeframe")
+def api_universal_multi_timeframe():
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        asset = request.args.get("asset", "crypto").lower()
+        exchange = (request.args.get("exchange") or "")[:80]
+        output = []
+        for timeframe in ("5m", "15m", "1h", "4h"):
+            try:
+                result = analyze(universal_candles(symbol, timeframe, asset, exchange))
+                output.append({"timeframe": timeframe, "signal": result["signal"], "confidence": result["confidence"], "price": result["price"]})
+            except (ValueError, requests.RequestException, DeltaAPIError, KeyError, TypeError):
+                output.append({"timeframe": timeframe, "signal": "UNAVAILABLE", "error": "Data unavailable"})
+        return jsonify(ok=True, results=output)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
 
 
 @app.get("/api/trading/status")
