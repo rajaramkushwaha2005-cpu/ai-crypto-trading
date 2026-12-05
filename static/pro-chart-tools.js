@@ -31,6 +31,6 @@ function finish(p){if(!draft)return;draft.b=p;if(draft.type==="polyline"||draft.
 host.addEventListener("pointerdown",e=>{if(active==="cursor"||active==="crosshair")return;const p=point(e);if(!p)return;drag=true;draft={type:active,a:p,b:p};if(["hline","hline2","vline","vert2","text","callout"].includes(active)){drag=false;finish(p)}});
 host.addEventListener("pointermove",e=>{if(!drag||!draft)return;const p=point(e);if(p){draft.b=p;paint()}});
 host.addEventListener("pointerup",e=>{if(!drag)return;drag=false;const p=point(e);if(p)finish(p)});
-chart.subscribeCrosshairMove(()=>{if(draft&&!drag)paint()});new ResizeObserver(resize).observe(host);window.addEventListener("resize",resize);resize();
+chart.subscribeCrosshairMove(()=>{if(draft&&!drag)paint()});chart.timeScale().subscribeVisibleTimeRangeChange(paint);chart.timeScale().subscribeVisibleLogicalRangeChange(paint);new ResizeObserver(resize).observe(host);window.addEventListener("resize",resize);resize();
 window.proChartTools={list:tools.map(x=>x[0]),clear:()=>{items=[];paint()},count:()=>items.length};
 })();
