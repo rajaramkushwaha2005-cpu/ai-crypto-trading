@@ -47,7 +47,7 @@ def delta_get(path, params=None, ttl=0):
 
 def safe_symbol(value):
     symbol = (value or "BTCUSD").strip().upper()
-    if not symbol or len(symbol) > 40 or not all(c.isalnum() or c in "-_" for c in symbol):
+    if not symbol or len(symbol) > 40 or not all(c.isalnum() or c in "-_." for c in symbol):
         raise ValueError("Invalid market symbol")
     return symbol
 
@@ -154,6 +154,114 @@ def analyze(candles):
         "updated": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
         "disclaimer": "Rule-based technical analysis, not a prediction or guarantee."
     }
+
+
+
+# Multi-market data adapters. Public crypto spot data uses Binance; stock data uses
+# Twelve Data when the owner configures a server-side API key in Render.
+BINANCE_URL = os.getenv("BINANCE_BASE_URL", "https://api.binance.com").rstrip("/")
+TWELVEDATA_URL = "https://api.twelvedata.com"
+TWELVEDATA_KEY = os.getenv("TWELVEDATA_API_KEY", "").strip()
+UNIVERSAL_INTERVALS = {
+    "1m": "1min", "3m": "3min", "5m": "5min", "15m": "15min",
+    "30m": "30min", "1h": "1h", "2h": "2h", "4h": "4h",
+    "1d": "1day", "1w": "1week"
+}
+
+
+def external_json(url, params=None, ttl=0):
+    key = (url, tuple(sorted((params or {}).items())))
+    now = time.time()
+    if ttl and key in CACHE and now - CACHE[key]["time"] < ttl:
+        return CACHE[key]["value"]
+    response = SESSION.get(url, params=params or {}, timeout=(5, 18))
+    response.raise_for_status()
+    payload = response.json()
+    if isinstance(payload, dict) and payload.get("status") == "error":
+        raise DeltaAPIError(str(payload.get("message") or payload.get("code") or "Market data provider error"))
+    if ttl:
+        CACHE[key] = {"time": now, "value": payload}
+    return payload
+
+
+def universal_search(query, asset):
+    q = (query or "").strip().upper()[:40]
+    if len(q) < 1:
+        return []
+    found = []
+    if asset in ("all", "crypto"):
+        try:
+            products = delta_get("/v2/products", {"contract_types": "perpetual_futures", "states": "live", "page_size": 500}, ttl=180)
+            for p in products or []:
+                symbol = str(p.get("symbol") or "")
+                name = str(p.get("description") or symbol)
+                ctype = str(p.get("contract_type") or p.get("product_type") or "")
+                if symbol and (q in symbol.upper() or q in name.upper()):
+                    found.append({"symbol": symbol, "name": name, "asset": "crypto", "venue": "Delta India", "kind": ctype})
+        except (requests.RequestException, DeltaAPIError):
+            pass
+        try:
+            info = external_json(BINANCE_URL + "/api/v3/exchangeInfo", ttl=900)
+            for p in info.get("symbols", []):
+                symbol = p.get("symbol", "")
+                if p.get("status") == "TRADING" and p.get("quoteAsset") in ("USDT", "USDC", "FDUSD") and (q in symbol or q in p.get("baseAsset", "")):
+                    found.append({"symbol": symbol, "name": p.get("baseAsset", symbol) + "/" + p.get("quoteAsset", ""), "asset": "crypto", "venue": "Binance Spot", "kind": "spot"})
+        except (requests.RequestException, ValueError, KeyError):
+            pass
+    if asset in ("all", "stocks"):
+        if not TWELVEDATA_KEY:
+            if asset == "stocks":
+                raise DeltaAPIError("Stocks search needs a Twelve Data API key. Add TWELVEDATA_API_KEY in Render Environment.")
+        else:
+            payload = external_json(TWELVEDATA_URL + "/symbol_search", {"symbol": q, "apikey": TWELVEDATA_KEY}, ttl=300)
+            for item in payload.get("data", [])[:30]:
+                if str(item.get("type", "")).lower() not in ("common stock", "etf", "index", "preferred stock", "depositary receipt"):
+                    continue
+                found.append({
+                    "symbol": item.get("symbol"), "name": item.get("instrument_name") or item.get("symbol"),
+                    "asset": "stock", "venue": item.get("exchange") or "Unknown exchange",
+                    "country": item.get("country") or "", "kind": item.get("type") or "Stock"
+                })
+    unique = {}
+    for item in found:
+        key = (item["asset"], item["symbol"], item["venue"])
+        unique[key] = item
+    return list(unique.values())[:60]
+
+
+def universal_candles(symbol, timeframe, asset, exchange=""):
+    if timeframe not in UNIVERSAL_INTERVALS:
+        raise ValueError("Unsupported timeframe for this market")
+    if asset == "crypto":
+        if exchange == "Delta India" or symbol.endswith("USD") and not symbol.endswith("USDT"):
+            return get_candles(symbol, timeframe, 500)
+        interval = timeframe
+        rows = external_json(BINANCE_URL + "/api/v3/klines", {
+            "symbol": symbol, "interval": interval, "limit": 500
+        }, ttl=3)
+        return [{
+            "time": int(row[0] / 1000), "open": float(row[1]), "high": float(row[2]),
+            "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])
+        } for row in rows]
+    if asset == "stock":
+        if not TWELVEDATA_KEY:
+            raise DeltaAPIError("Stocks data needs a Twelve Data API key. Add TWELVEDATA_API_KEY in Render Environment.")
+        params = {"symbol": symbol, "interval": UNIVERSAL_INTERVALS[timeframe], "outputsize": 500, "timezone": "UTC", "apikey": TWELVEDATA_KEY}
+        if exchange:
+            params["exchange"] = exchange
+        payload = external_json(TWELVEDATA_URL + "/time_series", params, ttl=15)
+        rows = payload.get("values", [])
+        candles = []
+        from datetime import datetime, timezone
+        for row in reversed(rows):
+            dt = datetime.strptime(row["datetime"], "%Y-%m-%d %H:%M:%S" if " " in row["datetime"] else "%Y-%m-%d")
+            dt = dt.replace(tzinfo=timezone.utc)
+            candles.append({
+                "time": int(dt.timestamp()), "open": float(row["open"]), "high": float(row["high"]),
+                "low": float(row["low"]), "close": float(row["close"]), "volume": float(row.get("volume") or 0)
+            })
+        return candles
+    raise ValueError("Choose Crypto or Stocks market")
 
 
 @app.get("/")
@@ -265,6 +373,58 @@ def multi_timeframe():
                 })
             except (ValueError, requests.RequestException, DeltaAPIError) as exc:
                 app.logger.info("MTF %s unavailable: %s", timeframe, exc)
+                output.append({"timeframe": timeframe, "signal": "UNAVAILABLE", "error": "Data unavailable"})
+        return jsonify(ok=True, results=output)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+
+
+
+@app.get("/api/universal-search")
+def api_universal_search():
+    try:
+        asset = request.args.get("asset", "all").lower()
+        if asset not in ("all", "crypto", "stocks"):
+            raise ValueError("Asset must be all, crypto or stocks")
+        return jsonify(ok=True, results=universal_search(request.args.get("q", ""), asset))
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError, KeyError, TypeError) as exc:
+        app.logger.warning("Universal search failed: %s", exc)
+        return jsonify(ok=False, error=str(exc)), 502
+
+
+@app.get("/api/universal-history")
+def api_universal_history():
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        asset = request.args.get("asset", "crypto").lower()
+        if asset not in ("crypto", "stock"):
+            raise ValueError("Asset must be crypto or stock")
+        exchange = (request.args.get("exchange") or "")[:80]
+        timeframe = request.args.get("tf") or "5m"
+        candles = universal_candles(symbol, timeframe, asset, exchange)
+        return jsonify(ok=True, candles=candles, symbol=symbol, timeframe=timeframe, asset=asset)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except (requests.RequestException, DeltaAPIError, KeyError, TypeError) as exc:
+        app.logger.warning("Universal history failed: %s", exc)
+        return jsonify(ok=False, error=str(exc)), 502
+
+
+
+@app.get("/api/universal-multi-timeframe")
+def api_universal_multi_timeframe():
+    try:
+        symbol = safe_symbol(request.args.get("symbol"))
+        asset = request.args.get("asset", "crypto").lower()
+        exchange = (request.args.get("exchange") or "")[:80]
+        output = []
+        for timeframe in ("5m", "15m", "1h", "4h"):
+            try:
+                result = analyze(universal_candles(symbol, timeframe, asset, exchange))
+                output.append({"timeframe": timeframe, "signal": result["signal"], "confidence": result["confidence"], "price": result["price"]})
+            except (ValueError, requests.RequestException, DeltaAPIError, KeyError, TypeError):
                 output.append({"timeframe": timeframe, "signal": "UNAVAILABLE", "error": "Data unavailable"})
         return jsonify(ok=True, results=output)
     except ValueError as exc:
