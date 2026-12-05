@@ -169,15 +169,22 @@ def health():
 @app.get("/api/markets")
 def markets():
     try:
-        products = delta_get("/v2/products", {"page_size": 200}, ttl=180)
+        products = delta_get(
+            "/v2/products",
+            {"contract_types": "perpetual_futures", "states": "live", "page_size": 500},
+            ttl=180
+        )
         output = []
         for product in products or []:
             symbol = product.get("symbol")
-            status = str(product.get("trading_status", "")).lower()
-            if symbol and status not in ("suspended", "delisted", "expired"):
+            contract_type = product.get("contract_type") or product.get("product_type")
+            state = str(product.get("state") or product.get("trading_status") or "live").lower()
+            # Keep the chart selector focused on active perpetual markets. Options
+            # often have sparse/no traded candles and were making the chart appear blank.
+            if symbol and contract_type == "perpetual_futures" and state == "live":
                 output.append({
                     "symbol": symbol, "name": product.get("description") or symbol,
-                    "product_id": product.get("id"), "contract_type": product.get("contract_type")
+                    "product_id": product.get("id"), "contract_type": contract_type
                 })
         output.sort(key=lambda item: (item["symbol"] != "BTCUSD", item["symbol"]))
         return jsonify(ok=True, markets=output)
