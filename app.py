@@ -246,7 +246,7 @@ def universal_candles(symbol, timeframe, asset, exchange=""):
     if asset == "stock":
         if not TWELVEDATA_KEY:
             raise DeltaAPIError("Stocks data needs a Twelve Data API key. Add TWELVEDATA_API_KEY in Render Environment.")
-        params = {"symbol": symbol, "interval": UNIVERSAL_INTERVALS[timeframe], "outputsize": 500, "apikey": TWELVEDATA_KEY}
+        params = {"symbol": symbol, "interval": UNIVERSAL_INTERVALS[timeframe], "outputsize": 500, "timezone": "UTC", "apikey": TWELVEDATA_KEY}
         if exchange:
             params["exchange"] = exchange
         payload = external_json(TWELVEDATA_URL + "/time_series", params, ttl=15)
@@ -399,6 +399,8 @@ def api_universal_history():
     try:
         symbol = safe_symbol(request.args.get("symbol"))
         asset = request.args.get("asset", "crypto").lower()
+        if asset not in ("crypto", "stock"):
+            raise ValueError("Asset must be crypto or stock")
         exchange = (request.args.get("exchange") or "")[:80]
         timeframe = request.args.get("tf") or "5m"
         candles = universal_candles(symbol, timeframe, asset, exchange)
