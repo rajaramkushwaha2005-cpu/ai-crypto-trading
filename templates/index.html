@@ -56,8 +56,8 @@ async function searchMarkets(){
   if(!j.results.length){$("searchResults").textContent="No matching markets found.";return}
   $("searchResults").innerHTML=j.results.map((x,i)=>"<button class='wide' data-market-index='"+i+"' style='text-align:left'>"+x.symbol+" · "+x.name+" <span class='hint'>"+x.venue+"</span></button>").join("");
   document.querySelectorAll("[data-market-index]").forEach(b=>b.onclick=()=>{
-   const x=j.results[Number(b.dataset.marketIndex)];selectedAsset=x.asset;selectedExchange=x.venue;
-   $("assetType").value=selectedAsset==="stock"?"stock":"crypto";
+   const x=j.results[Number(b.dataset.marketIndex)];selectedAsset=x.asset;selectedExchange=x.venue;[...$("tf").options].forEach(o=>{o.hidden=selectedAsset==="stock"&&["3m","6h","12h"].includes(o.value)});
+   $("assetType").value=selectedAsset==="stock"?"stocks":"crypto";
    $("symbol").innerHTML="";const o=document.createElement("option");o.value=x.symbol;o.textContent=x.symbol;$("symbol").append(o);
    $("searchResults").style.display="none";$("marketSearch").value=x.name+" ("+x.symbol+")";clearDraw();history();
   });
