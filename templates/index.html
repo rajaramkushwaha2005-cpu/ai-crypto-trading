@@ -67,4 +67,4 @@ $("searchMarket").onclick=searchMarkets;$("marketSearch").onkeydown=e=>{if(e.key
 $("assetType").onchange=()=>{$("marketSearch").placeholder=$("assetType").value==="stocks"?"Search Indian/global stocks: RELIANCE, TCS, AAPL…":$("assetType").value==="all"?"Search crypto or stocks: BTC, ETH, RELIANCE, AAPL…":"Search crypto: BTC, ETH, SOL…";$("searchResults").style.display="none"};
 
 init();renderPaper();renderAlerts();renderWatchlist();markets().then(history);setInterval(async()=>{try{let j=await api("/api/universal-history?asset="+selectedAsset+"&exchange="+encodeURIComponent(selectedExchange)+"&symbol="+encodeURIComponent($("symbol").value)+"&tf="+$("tf").value),x=j.candles.at(-1);if(!x)return;let last=raw.at(-1);if(last&&x.time===last.time)raw[raw.length-1]=x;else if(!last||x.time>last.time)raw.push(x);if(raw.length>500)raw.shift();candle.update(chartRows([x])[0]);calc();checkAlerts();$("connection").textContent="● Market refresh active"}catch(e){$("connection").textContent="Feed reconnecting"}},5000);setInterval(book,5000);
-</script></body></html>
+</script><script src="/static/pro-chart-tools.js"></script></body></html>
