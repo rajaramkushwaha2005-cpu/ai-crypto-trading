@@ -1,0 +1,36 @@
+(()=>{
+"use strict";
+const $=id=>document.getElementById(id);
+const tools=[["cursor","Cursor"],["crosshair","Crosshair"],["hline","Horizontal line"],["vline","Vertical line"],["trend","Trend line"],["ray","Ray"],["extended","Extended line"],["arrow","Arrow"],["info","Info line"],["fib","Fib retracement"],["fibext","Fib extension"],["channel","Parallel channel"],["rect","Rectangle"],["ellipse","Ellipse"],["triangle","Triangle"],["polyline","Polyline"],["brush","Brush"],["text","Text note"],["price","Price range"],["date","Date range"],["long","Long position"],["short","Short position"],["pitchfork","Pitchfork"],["gann","Gann fan"],["hline2","Horizontal ray"],["vert2","Vertical ray"],["circle","Circle"],["measure","Measure move"],["callout","Callout"],["clear","Clear drawings"]];
+const panel=document.createElement("div");panel.id="proToolbox";panel.innerHTML='<div class="protools-head"><b>PRO DRAWING TOOLS</b><span id="proToolCount">30 tools</span></div><div class="protools-grid" id="proToolsGrid"></div><div class="protools-foot" id="proToolStatus">Select a tool, then click/drag on the chart.</div>';
+const style=document.createElement("style");style.textContent='#proToolbox{border:1px solid #293b53;border-radius:7px;background:#0d1929;padding:8px;margin:8px 0}.protools-head{display:flex;justify-content:space-between;color:#91a3ba;font-size:10px;margin-bottom:7px}.protools-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:5px}.protools-grid button{font-size:11px;text-align:left;padding:7px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.protools-grid button.active{border-color:#f0c36b;color:#f0c36b;background:#263047}.protools-foot{font-size:10px;color:#91a3ba;padding-top:7px}#priceChart{position:relative}#proDrawingLayer{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:5}';
+document.head.append(style);const help=$("drawHelp");help?.parentNode.insertBefore(panel,help);const grid=$("proToolsGrid");let active="cursor",items=[],draft=null,drag=false,canvas,ctx,host;
+tools.forEach(([id,label])=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.dataset.tool=id;b.className=id==="cursor"?"active":"";b.onclick=()=>select(id);grid.append(b)});
+host=$("priceChart");canvas=document.createElement("canvas");canvas.id="proDrawingLayer";host.append(canvas);ctx=canvas.getContext("2d");
+function select(id){if(id==="clear"){items=[];draft=null;paint();return}active=id;grid.querySelectorAll("button").forEach(b=>b.classList.toggle("active",b.dataset.tool===id));$("proToolStatus").textContent=tools.find(x=>x[0]===id)?.[1]+" selected · chart par click/drag karein."}
+function xy(e){const r=host.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
+function point(e){const p=xy(e),time=chart.timeScale().coordinateToTime(p.x),price=candle.coordinateToPrice(p.y);if(time==null||price==null)return null;return{time,price,x:p.x,y:p.y}}
+function coords(p){return{x:chart.timeScale().timeToCoordinate(p.time),y:candle.priceToCoordinate(p.price)}}
+function resize(){const r=host.getBoundingClientRect(),d=window.devicePixelRatio||1;canvas.width=Math.round(r.width*d);canvas.height=Math.round(r.height*d);canvas.style.width=r.width+"px";canvas.style.height=r.height+"px";ctx.setTransform(d,0,0,d,0,0);paint()}
+function line(a,b){ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()}
+function renderShape(o){const a=coords(o.a),b=coords(o.b||o.a);if(!Number.isFinite(a.x)||!Number.isFinite(a.y)||!Number.isFinite(b.x)||!Number.isFinite(b.y))return;ctx.save();ctx.strokeStyle=o.color||"#f0c36b";ctx.fillStyle=o.color||"#f0c36b";ctx.lineWidth=1.5;ctx.setLineDash(o.dash?[5,4]:[]);const x=Math.min(a.x,b.x),y=Math.min(a.y,b.y),w=Math.abs(b.x-a.x),h=Math.abs(b.y-a.y);
+switch(o.type){case"hline":case"hline2":line({x:0,y:a.y},{x:host.clientWidth,y:a.y});break;case"vline":case"vert2":line({x:a.x,y:0},{x:a.x,y:host.clientHeight});break;
+case"trend":case"info":case"measure":case"extended":case"ray":case"arrow":line(a,b);if(o.type==="arrow"){const ang=Math.atan2(b.y-a.y,b.x-a.x);ctx.beginPath();ctx.moveTo(b.x,b.y);ctx.lineTo(b.x-10*Math.cos(ang-.5),b.y-10*Math.sin(ang-.5));ctx.moveTo(b.x,b.y);ctx.lineTo(b.x-10*Math.cos(ang+.5),b.y-10*Math.sin(ang+.5));ctx.stroke()}if(o.type==="info"||o.type==="measure")ctx.fillText((o.b.price-o.a.price).toFixed(2),b.x+6,b.y-6);break;
+case"rect":case"long":case"short":ctx.strokeRect(x,y,w,h);if(o.type!=="rect"){ctx.globalAlpha=.14;ctx.fillRect(x,y,w,h);ctx.globalAlpha=1;ctx.fillText(o.type==="long"?"LONG":"SHORT",x+5,y+14)}break;
+case"ellipse":case"circle":ctx.beginPath();ctx.ellipse(x+w/2,y+h/2,Math.max(3,w/2),Math.max(3,h/2),0,0,Math.PI*2);ctx.stroke();break;
+case"triangle":ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineTo(a.x,b.y);ctx.closePath();ctx.stroke();break;
+case"channel":ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.moveTo(a.x,a.y+(b.y-a.y)*.35+20);ctx.lineTo(b.x,b.y+(b.y-a.y)*.35+20);ctx.stroke();break;
+case"fib":case"fibext":{const levels=o.type==="fib"?[0,.236,.382,.5,.618,.786,1]:[0,1,1.618,2.618];levels.forEach(v=>{const yy=o.type==="fib"?a.y+(b.y-a.y)*v:b.y-(b.y-a.y)*v;line({x,y:yy},{x:x+w,y:yy});ctx.fillText((v*100).toFixed(1)+"%",x+w+4,yy-2)});break}
+case"polyline":case"brush":{const pts=(o.points||[o.a,o.b]).map(coords).filter(p=>Number.isFinite(p.x));if(pts.length>1){ctx.beginPath();ctx.moveTo(pts[0].x,pts[0].y);pts.slice(1).forEach(p=>ctx.lineTo(p.x,p.y));ctx.stroke()}break}
+case"text":case"callout":ctx.fillText(o.text||"Note",a.x+5,a.y-6);if(o.type==="callout")ctx.strokeRect(a.x,a.y-24,Math.max(70,(o.text||"Note").length*7),30);break;
+case"date":ctx.strokeRect(x,4,w,host.clientHeight-8);break;case"price":line(a,b);ctx.fillText("Δ "+(o.b.price-o.a.price).toFixed(2),b.x+5,b.y-5);break;
+case"pitchfork":line(a,b);line({x:(a.x+b.x)/2,y:a.y-80},{x:(a.x+b.x)/2,y:a.y+80});line(a,{x:b.x,y:b.y-70});line(a,{x:b.x,y:b.y+70});break;
+case"gann":line(a,b);line(a,{x:b.x,y:a.y});line(a,{x:a.x,y:b.y});line(a,{x:b.x,y:a.y-(b.x-a.x)});break;default:line(a,b)}ctx.restore()}
+function paint(){if(!ctx)return;ctx.clearRect(0,0,host.clientWidth,host.clientHeight);items.forEach(renderShape);if(draft)renderShape(draft)}
+function finish(p){if(!draft)return;draft.b=p;if(draft.type==="polyline"||draft.type==="brush")draft.points=[draft.a,p];if(draft.type==="text"||draft.type==="callout")draft.text=prompt("Chart par note likhein:","My note")||"Note";items.push(draft);draft=null;paint()}
+host.addEventListener("pointerdown",e=>{if(active==="cursor"||active==="crosshair")return;const p=point(e);if(!p)return;drag=true;draft={type:active,a:p,b:p};if(["hline","hline2","vline","vert2","text","callout"].includes(active)){drag=false;finish(p)}});
+host.addEventListener("pointermove",e=>{if(!drag||!draft)return;const p=point(e);if(p){draft.b=p;paint()}});
+host.addEventListener("pointerup",e=>{if(!drag)return;drag=false;const p=point(e);if(p)finish(p)});
+chart.subscribeCrosshairMove(()=>{if(draft&&!drag)paint()});new ResizeObserver(resize).observe(host);window.addEventListener("resize",resize);resize();
+window.proChartTools={list:tools.map(x=>x[0]),clear:()=>{items=[];paint()},count:()=>items.length};
+})();
